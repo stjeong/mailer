@@ -7,6 +7,9 @@ namespace MailClient.Forms;
 
 public class MainForm : DpiForm
 {
+    /// <summary>창을 줄일 수 있는 최소 크기 (96 DPI 기준 논리 단위)</summary>
+    private const int MinLogicalWidth = 600, MinLogicalHeight = 400;
+
     private const string DragFormat = "MailClient.MailItemIds";
 
     private readonly AppSettings _settings;
@@ -82,9 +85,11 @@ public class MainForm : DpiForm
         StartPosition = FormStartPosition.CenterScreen;
         // 저장된 논리 크기를 현재 화면 배율로 변환하고, 작업 영역을 넘지 않게 제한
         var work = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
+        // 최소 크기 600x400 (논리 단위, 배율이 바뀌면 DpiForm 이 함께 조정)
+        MinimumSize = new Size(LogicalToDeviceUnits(MinLogicalWidth), LogicalToDeviceUnits(MinLogicalHeight));
         Size = new Size(
-            Math.Min(LogicalToDeviceUnits(Math.Max(800, _settings.WindowLogicalWidth)), work.Width),
-            Math.Min(LogicalToDeviceUnits(Math.Max(500, _settings.WindowLogicalHeight)), work.Height));
+            Math.Min(LogicalToDeviceUnits(Math.Max(MinLogicalWidth, _settings.WindowLogicalWidth)), work.Width),
+            Math.Min(LogicalToDeviceUnits(Math.Max(MinLogicalHeight, _settings.WindowLogicalHeight)), work.Height));
         if (_settings.WindowMaximized) WindowState = FormWindowState.Maximized;
         Icon = AppIcon.Window;
         KeyPreview = true;
