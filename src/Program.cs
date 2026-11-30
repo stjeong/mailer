@@ -1,3 +1,4 @@
+using System.Text;
 using MailClient.Forms;
 using MailClient.Services;
 
@@ -16,6 +17,8 @@ internal static class Program
         }
 
         ApplicationConfiguration.Initialize();
+        Encoding.RegisterProvider(KoreanMailEncodingProvider.Instance);
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
         // 어떤 빌드가 실행됐는지 확인할 수 있도록 실행 파일 경로와 빌드 시각을 기록
         var exe = Environment.ProcessPath ?? "";
