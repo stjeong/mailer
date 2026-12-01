@@ -12,6 +12,8 @@ public class ComposeDraft
     public string Bcc { get; set; } = "";
     public string Subject { get; set; } = "";
     public string Body { get; set; } = "";
+    public bool IsHtml { get; set; }
+    public List<MimePart> InlineResources { get; set; } = [];
     public string? InReplyTo { get; set; }
     public List<string> References { get; set; } = [];
     /// <summary>전달 시 원본 첨부파일</summary>
@@ -53,6 +55,8 @@ public static class MessageBuilder
         }
 
         draft.Body = Environment.NewLine + Environment.NewLine + QuoteHeader(original) + Quote(JunkFilter.GetPlainText(original));
+        if (original.HtmlBody is { } html)
+            SetHtmlQuote(draft, original, QuoteHeader(original), html);
         return draft;
     }
 
@@ -73,11 +77,38 @@ public static class MessageBuilder
         sb.AppendLine($"받는 사람: {MailStore.FormatAddresses(original.To)}");
         if (original.Cc.Count > 0) sb.AppendLine($"참조: {MailStore.FormatAddresses(original.Cc)}");
         sb.AppendLine();
-        sb.Append(JunkFilter.GetPlainText(original));
-        draft.Body = sb.ToString();
+        if (original.HtmlBody is { } html)
+            SetHtmlQuote(draft, original, sb.ToString(), html);
+        else
+            draft.Body = sb.Append(JunkFilter.GetPlainText(original)).ToString();
 
-        draft.ForwardedAttachments.AddRange(original.Attachments);
+        draft.ForwardedAttachments.AddRange(original.Attachments.Except(draft.InlineResources));
         return draft;
+    }
+
+    private static void SetHtmlQuote(ComposeDraft draft, MimeMessage original, string heading, string html)
+    {
+        draft.IsHtml = true;
+        draft.Body = "<br><br>" + HtmlUtil.PlainTextToHtml(heading.TrimStart('\r', '\n')) +
+            "<blockquote>" + HtmlUtil.GetBodyFragment(html) + "</blockquote>";
+        draft.InlineResources.AddRange(ReferencedResources(draft.Body, original.BodyParts.OfType<MimePart>()));
+    }
+
+    private static IEnumerable<MimePart> ReferencedResources(string html, IEnumerable<MimePart> parts)
+    {
+        var ids = HtmlUtil.GetReferencedContentIds(html);
+        return parts.Where(p => p.ContentId is { } id && ids.Contains(id))
+            .DistinctBy(p => p.ContentId, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static BodyBuilder BuildBody(ComposeDraft draft)
+    {
+        if (!draft.IsHtml) return new BodyBuilder { TextBody = draft.Body };
+
+        var builder = new BodyBuilder { HtmlBody = draft.Body, TextBody = HtmlUtil.HtmlToText(draft.Body) };
+        foreach (var part in ReferencedResources(draft.Body, draft.InlineResources))
+            builder.LinkedResources.Add(part);
+        return builder;
     }
 
     public static MimeMessage Build(MailAccount account, ComposeDraft draft, IEnumerable<string> attachmentFiles)
@@ -98,7 +129,7 @@ public static class MessageBuilder
             foreach (var r in draft.References.Distinct()) message.References.Add(r);
         }
 
-        var builder = new BodyBuilder { TextBody = draft.Body };
+        var builder = BuildBody(draft);
         foreach (var file in attachmentFiles)
             builder.Attachments.Add(file);
         foreach (var entity in draft.ForwardedAttachments)
@@ -142,7 +173,7 @@ public static class MessageBuilder
             foreach (var r in draft.References.Distinct()) message.References.Add(r);
         }
 
-        var builder = new BodyBuilder { TextBody = draft.Body };
+        var builder = BuildBody(draft);
         foreach (var file in attachmentFiles.Where(File.Exists))
             builder.Attachments.Add(file);
         foreach (var entity in draft.ForwardedAttachments)
@@ -162,18 +193,20 @@ public static class MessageBuilder
             Cc = Field(DraftCcHeader, message.Cc),
             Bcc = Field(DraftBccHeader, message.Bcc),
             Subject = message.Subject ?? "",
-            Body = DraftBody(message),
+            IsHtml = message.HtmlBody != null,
+            Body = DraftBody(message.HtmlBody ?? message.TextBody ?? "", message.Headers[DraftBodyLengthHeader]),
             InReplyTo = message.InReplyTo,
             References = message.References.ToList(),
         };
-        draft.ForwardedAttachments.AddRange(message.Attachments);
+        if (draft.IsHtml)
+            draft.InlineResources.AddRange(ReferencedResources(draft.Body, message.BodyParts.OfType<MimePart>()));
+        draft.ForwardedAttachments.AddRange(message.Attachments.Except(draft.InlineResources));
         return draft;
     }
 
-    private static string DraftBody(MimeMessage message)
+    private static string DraftBody(string body, string? lengthHeader)
     {
-        var body = message.TextBody ?? "";
-        if (int.TryParse(message.Headers[DraftBodyLengthHeader], System.Globalization.NumberStyles.None,
+        if (int.TryParse(lengthHeader, System.Globalization.NumberStyles.None,
                 System.Globalization.CultureInfo.InvariantCulture, out var length) && length < body.Length)
         {
             var extra = body[length..];

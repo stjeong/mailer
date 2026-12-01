@@ -41,8 +41,7 @@ public static class UpdateService
         return http;
     }
 
-    /// <summary>새 버전이 있으면 그 정보, 이미 최신이면 null</summary>
-    public static async Task<UpdateInfo?> CheckAsync(CancellationToken ct = default)
+    private static async Task<JsonDocument> GetLatestReleaseAsync(CancellationToken ct)
     {
         using var http = CreateClient();
         using var request = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{Repository}/releases/latest");
@@ -59,29 +58,49 @@ public static class UpdateService
             if (!response.IsSuccessStatusCode)
                 throw new UpdateException($"GitHub 응답 오류: {(int)response.StatusCode} {response.ReasonPhrase}");
 
-            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
-            var root = doc.RootElement;
-            var tag = root.GetProperty("tag_name").GetString() ?? "";
-            if (!Version.TryParse(tag.TrimStart('v', 'V'), out var parsed))
-                throw new UpdateException($"릴리스 태그를 버전으로 읽을 수 없습니다: {tag}");
-            var latest = Normalize(parsed);
-            Log.Write($"Update check: current {CurrentVersionText}, latest {tag}, packaged={AppPaths.IsPackaged}");
-            if (latest <= CurrentVersion) return null;
-
-            // 실행 형태에 맞는 파일 (release.yml / build/Package.ps1 의 이름 규칙)
-            var suffix = AppPaths.IsPackaged ? $"-{Arch}.msix" : $"-win-{Arch}.zip";
-            foreach (var asset in root.GetProperty("assets").EnumerateArray())
-            {
-                var name = asset.GetProperty("name").GetString() ?? "";
-                if (!name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) continue;
-                return new UpdateInfo(latest, tag, name,
-                    asset.GetProperty("browser_download_url").GetString() ?? "",
-                    asset.GetProperty("size").GetInt64(),
-                    root.GetProperty("html_url").GetString() ?? "",
-                    root.TryGetProperty("body", out var body) ? body.GetString() ?? "" : "");
-            }
-            throw new UpdateException($"{tag} 릴리스에 이 PC 용 설치 파일(*{suffix})이 없습니다.");
+            return JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
         }
+    }
+
+    private static (string Tag, Version Version) ReadReleaseVersion(JsonElement root)
+    {
+        var tag = root.GetProperty("tag_name").GetString() ?? "";
+        if (!Version.TryParse(tag.TrimStart('v', 'V'), out var parsed))
+            throw new UpdateException($"릴리스 태그를 버전으로 읽을 수 없습니다: {tag}");
+        var latest = Normalize(parsed);
+        Log.Write($"Update check: current {CurrentVersionText}, latest {tag}, packaged={AppPaths.IsPackaged}");
+        return (tag, latest);
+    }
+
+    /// <summary>설치 파일과 무관하게 새 릴리스 버전만 확인합니다.</summary>
+    public static async Task<Version?> CheckLatestVersionAsync(CancellationToken ct)
+    {
+        using var doc = await GetLatestReleaseAsync(ct);
+        var (_, latest) = ReadReleaseVersion(doc.RootElement);
+        return latest > CurrentVersion ? latest : null;
+    }
+
+    /// <summary>새 버전이 있으면 그 정보, 이미 최신이면 null</summary>
+    public static async Task<UpdateInfo?> CheckAsync(CancellationToken ct = default)
+    {
+        using var doc = await GetLatestReleaseAsync(ct);
+        var root = doc.RootElement;
+        var (tag, latest) = ReadReleaseVersion(root);
+        if (latest <= CurrentVersion) return null;
+
+        // 실행 형태에 맞는 파일 (release.yml / build/Package.ps1 의 이름 규칙)
+        var suffix = AppPaths.IsPackaged ? $"-{Arch}.msix" : $"-win-{Arch}.zip";
+        foreach (var asset in root.GetProperty("assets").EnumerateArray())
+        {
+            var name = asset.GetProperty("name").GetString() ?? "";
+            if (!name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) continue;
+            return new UpdateInfo(latest, tag, name,
+                asset.GetProperty("browser_download_url").GetString() ?? "",
+                asset.GetProperty("size").GetInt64(),
+                root.GetProperty("html_url").GetString() ?? "",
+                root.TryGetProperty("body", out var body) ? body.GetString() ?? "" : "");
+        }
+        throw new UpdateException($"{tag} 릴리스에 이 PC 용 설치 파일(*{suffix})이 없습니다.");
     }
 
     /// <summary>설치 파일을 받아 로컬 경로를 돌려줍니다. progress: 0~1</summary>

@@ -1,6 +1,7 @@
 using MailClient.Models;
 using MailClient.Services;
 using MimeKit;
+using MimeKit.Utils;
 
 namespace MailClient.Forms;
 
@@ -24,11 +25,17 @@ public class ComposeForm : DpiForm
     private readonly TextBox _bcc = new() { Dock = DockStyle.Fill };
     private readonly TextBox _subject = new() { Dock = DockStyle.Fill };
     private readonly ListBox _attachments = new() { Dock = DockStyle.Fill, IntegralHeight = false, SelectionMode = SelectionMode.MultiExtended };
-    private readonly TextBox _body = new()
+    private readonly ComposeBodyTextBox _body = new()
     {
         Dock = DockStyle.Fill, Multiline = true, ScrollBars = ScrollBars.Both, AcceptsReturn = true, AcceptsTab = true,
         WordWrap = true, Font = new Font("Malgun Gothic", 10f), BorderStyle = BorderStyle.None
     };
+    private readonly RadioButton _plainText = new() { Text = "Plain Text", AutoSize = true };
+    private readonly RadioButton _htmlText = new() { Text = "HTML Text", AutoSize = true };
+    private readonly Label _htmlHint = new() { Text = "HTML 소스 편집", AutoSize = true };
+    private readonly List<MimePart> _inlineResources = [];
+    private (string Html, string Plain)? _previousHtml;
+    private bool _changingBodyFormat;
     private readonly ToolStrip _toolbar = new() { GripStyle = ToolStripGripStyle.Hidden };
     private readonly StatusStrip _statusStrip = new();
     private readonly ToolStripStatusLabel _status = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
@@ -110,11 +117,18 @@ public class ComposeForm : DpiForm
         _attachLabel.Margin = S(0, 6, 10, 3);
         _attachments.Height = S(56);
 
+        var bodyFormats = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false
+        };
+        _htmlHint.Margin = S(8, 4, 0, 0);
+        bodyFormats.Controls.AddRange([_plainText, _htmlText, _htmlHint]);
         var bodyPanel = new Panel { Dock = DockStyle.Fill, Padding = S(8, 6, 8, 6), BackColor = SystemColors.Window, BorderStyle = BorderStyle.FixedSingle };
         bodyPanel.Controls.Add(_body);
         // 머리글과 본문 사이 여백
         var bodyHost = new Panel { Dock = DockStyle.Fill, Padding = S(10, 0, 10, 10) };
         bodyHost.Controls.Add(bodyPanel);
+        bodyHost.Controls.Add(bodyFormats);
 
         _statusStrip.Items.Add(_status);
 
@@ -133,13 +147,24 @@ public class ComposeForm : DpiForm
         _bcc.Text = draft.Bcc;
         _subject.Text = draft.Subject;
         _body.Text = draft.Body;
+        _plainText.Checked = !draft.IsHtml;
+        _htmlText.Checked = _htmlHint.Visible = draft.IsHtml;
+        _inlineResources.AddRange(draft.InlineResources);
         foreach (var e in draft.ForwardedAttachments)
             _attachments.Items.Add(new AttachmentEntry { Entity = e });
         UpdateAttachmentVisibility();
 
         // 값을 채운 뒤에 연결하므로 이후의 변경은 모두 사용자가 입력한 것
         _subject.TextChanged += (_, _) => { Text = string.IsNullOrEmpty(_subject.Text) ? "새 메일" : _subject.Text; ContentChanged(startsDraft: true); };
-        _body.TextChanged += (_, _) => ContentChanged(startsDraft: true);
+        _body.TextChanged += (_, _) =>
+        {
+            if (!_changingBodyFormat) ContentChanged(startsDraft: true);
+        };
+        _htmlText.CheckedChanged += (_, _) =>
+        {
+            if (!_changingBodyFormat) ConvertBodyFormat(_htmlText.Checked);
+        };
+        _body.PasteContent = PasteBodyContent;
         foreach (var tb in new[] { _to, _cc, _bcc })
         {
             tb.TextChanged += (_, _) => ContentChanged(startsDraft: false);
@@ -186,6 +211,82 @@ public class ComposeForm : DpiForm
         };
         FormClosing += ComposeForm_FormClosing;
         FormClosed += (_, _) => _draftTimer.Dispose();
+    }
+
+    private void ConvertBodyFormat(bool toHtml)
+    {
+        string current = _body.Text;
+        if (toHtml && _previousHtml is { } previous && current == previous.Plain)
+            SetBodyFormat(true, previous.Html);
+        else if (toHtml)
+            SetBodyFormat(true, HtmlUtil.PlainTextToHtml(current));
+        else
+        {
+            string plain = HtmlUtil.HtmlToText(current);
+            _previousHtml = (current, plain);
+            SetBodyFormat(false, plain);
+        }
+        ContentChanged(startsDraft: false);
+    }
+
+    private void SetBodyFormat(bool isHtml, string text)
+    {
+        _changingBodyFormat = true;
+        try
+        {
+            _htmlText.Checked = isHtml;
+            _plainText.Checked = !isHtml;
+            _htmlHint.Visible = isHtml;
+            _body.Text = text;
+        }
+        finally { _changingBodyFormat = false; }
+    }
+
+    private bool PasteBodyContent(IDataObject data)
+    {
+        string? html = null;
+        string? plain = null;
+        if (data.GetData(DataFormats.Html, false) is string clipboardHtml)
+            html = HtmlUtil.GetClipboardFragment(clipboardHtml);
+        else if (data.GetData(DataFormats.Bitmap) is Image bitmap)
+        {
+            using (bitmap)
+            using (var png = new MemoryStream())
+            {
+                bitmap.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+                var part = new MimePart("image", "png")
+                {
+                    Content = new MimeContent(new MemoryStream(png.ToArray())),
+                    ContentId = MimeUtils.GenerateMessageId(),
+                    ContentTransferEncoding = ContentEncoding.Base64
+                };
+                _inlineResources.Add(part);
+                html = $"<img src=\"cid:{part.ContentId}\" alt=\"\">";
+            }
+        }
+        else if (data.GetData(DataFormats.UnicodeText) is string text)
+        {
+            if (HtmlUtil.LooksLikeHtml(text)) html = HtmlUtil.GetBodyFragment(text);
+            else plain = text;
+        }
+
+        if (string.IsNullOrEmpty(html))
+        {
+            if (!_htmlText.Checked || plain == null) return false;
+            html = HtmlUtil.PlainTextToHtml(plain);
+        }
+
+        if (!_htmlText.Checked)
+        {
+            int start = _body.SelectionStart, end = start + _body.SelectionLength;
+            string current = _body.Text;
+            string before = HtmlUtil.PlainTextToHtml(current[..start]);
+            string after = HtmlUtil.PlainTextToHtml(current[end..]);
+            SetBodyFormat(true, before + after);
+            _body.Select(before.Length, 0);
+        }
+        _body.SelectedText = html;
+        return true;
     }
 
     private sealed class AccountChoice(MailAccount account)
@@ -262,6 +363,8 @@ public class ComposeForm : DpiForm
         Bcc = _bcc.Text,
         Subject = _subject.Text,
         Body = _body.Text,
+        IsHtml = _htmlText.Checked,
+        InlineResources = _inlineResources,
         InReplyTo = _draft.InReplyTo,
         References = _draft.References,
         ForwardedAttachments = _attachments.Items.Cast<AttachmentEntry>().Where(e => e.Entity != null).Select(e => e.Entity!).ToList()

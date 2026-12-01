@@ -7,6 +7,66 @@ namespace MailClient.Services;
 
 public static partial class HtmlUtil
 {
+    internal static string PlainTextToHtml(string text) =>
+        WebUtility.HtmlEncode(text).ReplaceLineEndings("\n").Replace("\n", "<br>");
+
+    internal static string GetBodyFragment(string html)
+    {
+        var start = BodyStartRegex().Match(html);
+        if (!start.Success) return html;
+        int offset = start.Index + start.Length;
+        var end = BodyEndRegex().Match(html, offset);
+        return end.Success ? html[offset..end.Index] : html[offset..];
+    }
+
+    internal static HashSet<string> GetReferencedContentIds(string html) =>
+        CidRegex().Matches(html).Select(m => Uri.UnescapeDataString(WebUtility.HtmlDecode(m.Groups[1].Value)))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    [GeneratedRegex("""<body\b(?:[^"'<>]|"[^"]*"|'[^']*')*>""", RegexOptions.IgnoreCase)]
+    private static partial Regex BodyStartRegex();
+
+    [GeneratedRegex(@"</body\s*>", RegexOptions.IgnoreCase)]
+    private static partial Regex BodyEndRegex();
+
+    [GeneratedRegex("""\bcid:([^\s"'<>\)]+)""", RegexOptions.IgnoreCase)]
+    private static partial Regex CidRegex();
+
+    internal static bool LooksLikeHtml(string text) =>
+        HtmlMarkupRegex().IsMatch(text.TrimStart());
+
+    [GeneratedRegex("""\A\s*(?:<!DOCTYPE\s+html\b|<!--|<(?:html|body|img|br|hr|meta|input)\b|<[a-z][\w:-]*(?:\s[^<>]*)?>[\s\S]*?</[a-z][\w:-]*\s*>)""",
+        RegexOptions.IgnoreCase)]
+    private static partial Regex HtmlMarkupRegex();
+
+    /// <summary>CF_HTML의 선택 영역을 가져옵니다. 헤더의 오프셋은 UTF-8 바이트 기준입니다.</summary>
+    internal static string GetClipboardFragment(string html)
+    {
+        const string startMarker = "<!--StartFragment-->";
+        const string endMarker = "<!--EndFragment-->";
+        int start = html.IndexOf(startMarker, StringComparison.OrdinalIgnoreCase);
+        if (start >= 0)
+        {
+            start += startMarker.Length;
+            int end = html.IndexOf(endMarker, start, StringComparison.OrdinalIgnoreCase);
+            if (end >= 0) return html[start..end];
+        }
+
+        var offsets = ClipboardOffsetsRegex().Match(html);
+        if (offsets.Success && int.TryParse(offsets.Groups[1].Value, out start) &&
+            int.TryParse(offsets.Groups[2].Value, out int byteEnd))
+        {
+            var bytes = Encoding.UTF8.GetBytes(html);
+            if (start <= byteEnd && byteEnd <= bytes.Length)
+                return Encoding.UTF8.GetString(bytes, start, byteEnd - start);
+        }
+
+        return GetBodyFragment(html.TrimEnd('\0'));
+    }
+
+    [GeneratedRegex(@"\A(?:(?!<)[\s\S])*?StartFragment:\s*(\d+)\s+EndFragment:\s*(\d+)", RegexOptions.IgnoreCase)]
+    private static partial Regex ClipboardOffsetsRegex();
+
     /// <summary>HTML 을 대략적인 일반 텍스트로 변환</summary>
     public static string HtmlToText(string html)
     {

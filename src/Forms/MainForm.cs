@@ -125,6 +125,11 @@ public class MainForm : DpiForm
 
         Shown += MainForm_Shown;
         FormClosing += MainForm_FormClosing;
+        Disposed += (_, _) =>
+        {
+            _updateMonitorCancellation.Cancel();
+            _updateMonitorCancellation.Dispose();
+        };
 
         // 화면 잠금을 풀고 다시 로그인하면 자동으로 보내기/받기 (정적 이벤트라 창이 닫힐 때 반드시 해제)
         Microsoft.Win32.SystemEvents.SessionSwitch += SystemEvents_SessionSwitch;
@@ -222,6 +227,7 @@ public class MainForm : DpiForm
 
         SetPreviewVisible(_settings.ShowPreviewPane);   // 저장된 미리 보기 창 표시 상태
         ApplyCheckInterval();
+        _ = MonitorLatestVersionAsync(_updateMonitorCancellation.Token);
 
         if (_startupDbError != null)
         {
@@ -504,17 +510,18 @@ public class MainForm : DpiForm
         var block = Item("보낸 사람 차단", () => AddSenderToList(safe: false, domain: false));
         var blockDomain = Item("보낸 사람 도메인 차단", () => AddSenderToList(safe: false, domain: true));
         var saveAs = Item("다른 이름으로 저장(.eml)...", SaveSelectedAs);
+        var viewHeaders = Item("메일 헤더 보기", ViewSelectedHeaders);
 
         ctx.Items.AddRange([open, reply, replyAll, forward, new ToolStripSeparator(), read, unread,
             new ToolStripSeparator(), createRule, _ctxMove, delete, restore, new ToolStripSeparator(), junk, notJunk,
-            new ToolStripSeparator(), safe, safeDomain, block, blockDomain, new ToolStripSeparator(), saveAs]);
+            new ToolStripSeparator(), safe, safeDomain, block, blockDomain, new ToolStripSeparator(), saveAs, viewHeaders]);
 
         ctx.Opening += (_, e) =>
         {
             var sel = SelectedItems();
             if (sel.Count == 0) { e.Cancel = true; return; }
             bool single = sel.Count == 1;
-            foreach (var x in new ToolStripItem[] { open, reply, replyAll, forward, saveAs }) x.Enabled = single;
+            foreach (var x in new ToolStripItem[] { open, reply, replyAll, forward, saveAs, viewHeaders }) x.Enabled = single;
             var folder = _currentFolder?.Folder;
             bool drafts = folder == MailFolder.Drafts;
             open.Text = drafts ? "이어서 쓰기" : "열기";
@@ -871,18 +878,19 @@ public class MainForm : DpiForm
         _currentFolder = fr;
         if (fr.IsDrafts)
         {
-            Text = $"{MailFolder.Drafts.DisplayName()} - MailClient";
+            _folderTitle = $"{MailFolder.Drafts.DisplayName()} - MailClient";
         }
         else if (fr.IsArchive)
         {
             var path = e.Node!.FullPath.Replace(_tree.PathSeparator, " / ");
-            Text = $"{System.Text.RegularExpressions.Regex.Replace(path, @" \(\d+\)", "")} - MailClient";   // 읽지 않은 수 표시 제외
+            _folderTitle = $"{System.Text.RegularExpressions.Regex.Replace(path, @" \(\d+\)", "")} - MailClient";   // 읽지 않은 수 표시 제외
         }
         else
         {
             var account = _settings.Accounts.FirstOrDefault(a => a.Id == fr.AccountId);
-            Text = $"{fr.Folder.DisplayName()} - {account} - MailClient";
+            _folderTitle = $"{fr.Folder.DisplayName()} - {account} - MailClient";
         }
+        UpdateWindowTitle();
         UpdateSortGlyph();   // 열 이름 (받는 사람/보낸 사람, 날짜)
         RefreshList(false);
     }
@@ -1438,6 +1446,25 @@ public class MainForm : DpiForm
         using var dlg = new SaveFileDialog { FileName = name + ".eml", Filter = "전자 메일 (*.eml)|*.eml" };
         if (dlg.ShowDialog(this) == DialogResult.OK)
             _store.SaveMessageTo(item, dlg.FileName);
+    }
+
+    private void ViewSelectedHeaders()
+    {
+        var item = SingleSelected();
+        if (item == null) return;
+
+        byte[] source;
+        try { source = _store.GetRawMessage(item); }
+        catch (Exception ex)
+        {
+            Log.Error("mail headers", ex);
+            MessageBox.Show(this, "메일 헤더를 읽을 수 없습니다.\n" + ex.Message,
+                "메일 헤더 보기", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        using var dialog = new MailHeadersForm(source);
+        dialog.ShowDialog(this);
     }
 
     private void MarkRead(bool read)
@@ -2076,6 +2103,39 @@ public class MainForm : DpiForm
     // =====================================================================
 
     private ToolStripMenuItem? _updateMenu;
+    private readonly CancellationTokenSource _updateMonitorCancellation = new();
+    private string _folderTitle = "MailClient";
+    private Version? _availableVersion;
+
+    private void UpdateWindowTitle() => Text = _availableVersion is { } version
+        ? $"{_folderTitle} — 최신 버전 {UpdateService.Display(version)} 사용 가능"
+        : _folderTitle;
+
+    private async Task MonitorLatestVersionAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromDays(1));
+        try
+        {
+            do
+            {
+                try
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                    var latest = await UpdateService.CheckLatestVersionAsync(timeout.Token);
+                    if (ct.IsCancellationRequested) return;
+                    _availableVersion = latest;
+                    UpdateWindowTitle();
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    Log.Error("automatic update check", ex);
+                }
+            }
+            while (await timer.WaitForNextTickAsync(ct));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
 
     private async Task CheckForUpdateAsync()
     {
@@ -2086,6 +2146,8 @@ public class MainForm : DpiForm
             SetStatus("최신 버전을 확인하는 중...");
             var info = await UpdateService.CheckAsync();
             if (IsDisposed) return;
+            _availableVersion = info?.Version;
+            UpdateWindowTitle();
             if (info == null)
             {
                 SetStatus("최신 버전입니다.");
