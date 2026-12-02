@@ -25,8 +25,8 @@ public class MainForm : DpiForm
     private readonly ToolStripStatusLabel _status = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
     private readonly ToolStripStatusLabel _countLabel = new();
     private readonly ToolStripStatusLabel _nextCheckLabel = new();
-    private readonly SplitContainer _mainSplit = new() { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1 };
-    private readonly SplitContainer _rightSplit = new() { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal };
+    private readonly SplitContainer _mainSplit = new() { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1, TabStop = false };
+    private readonly SplitContainer _rightSplit = new() { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, TabStop = false };
     private readonly TreeView _tree = new()
     {
         Dock = DockStyle.Fill, HideSelection = false, AllowDrop = true, FullRowSelect = true,
@@ -362,7 +362,7 @@ public class MainForm : DpiForm
         _moveMenu = new ToolStripMenuItem("다른 폴더로 이동(&V)");
         _moveMenu.DropDownItems.Add("(없음)");
         _moveMenu.DropDownOpening += (_, _) => FillMoveMenu(_moveMenu);
-        var delete = Item("삭제(&D)", DeleteSelected, Keys.None, "Del");
+        var delete = Item("삭제(&D)", DeleteSelected, Keys.None, "Del, Ctrl+D");
         var restore = Item("원래 폴더로 복원(&B)", RestoreSelected);
         var junk = Item("정크 메일로 표시(&J)", MarkAsJunk, Keys.Control | Keys.J);
         var notJunk = Item("정크 메일 아님(&K)", MarkAsNotJunk);
@@ -432,7 +432,7 @@ public class MainForm : DpiForm
             (RibbonGlyph.Forward, "전달", "전달 (Ctrl+F)", Forward));
 
         var gDelete = home.AddGroup("삭제");
-        var delete = gDelete.AddLarge(RibbonGlyph.Delete, "삭제", "삭제 (Del) - Deleted Items 에서는 영구 삭제", DeleteSelected);
+        var delete = gDelete.AddLarge(RibbonGlyph.Delete, "삭제", "삭제 (Del, Ctrl+D) - Deleted Items 에서는 영구 삭제", DeleteSelected);
         var restore = gDelete.AddSmallStack((RibbonGlyph.Restore, "복원", "Deleted Items 의 메일을 원래 폴더로 복원", RestoreSelected));
 
         var gMove = home.AddGroup("이동 / 정크");
@@ -1269,8 +1269,10 @@ public class MainForm : DpiForm
         switch (e.KeyCode)
         {
             case Keys.Delete:
+            case Keys.D when e.Control && !e.Shift && !e.Alt:   // Ctrl+D 도 Del 과 같이 삭제
                 DeleteSelected();
                 e.Handled = true;
+                e.SuppressKeyPress = true;
                 break;
             case Keys.Enter:
                 OpenSelected();
