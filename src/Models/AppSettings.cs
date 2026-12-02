@@ -66,8 +66,10 @@ public class AppSettings
     public bool WindowMaximized { get; set; }
     /// <summary>왼쪽 트리 폭 (논리 단위)</summary>
     public int TreeLogicalWidth { get; set; } = 240;
-    /// <summary>오른쪽 아래 미리 보기 창 표시 여부</summary>
+    /// <summary>오른쪽 아래 미리 보기 창 표시 여부의 기본값 (메일함별 값이 없는 메일함에 적용)</summary>
     public bool ShowPreviewPane { get; set; } = true;
+    /// <summary>메일함별 미리 보기 창 표시 여부. 키: "계정ID/폴더", 보관함 "archive:" + 폴더 ID, Draft "drafts"</summary>
+    public Dictionary<string, bool> PreviewPaneByFolder { get; set; } = [];
     /// <summary>트리에서 접어 둔 노드: 계정 ID, 보관함은 "archive:" + 하위 폴더 ID (최상위는 "archive:").
     /// 새 노드는 펼친 상태로 시작하도록 접은 쪽을 기억</summary>
     public List<string> CollapsedAccounts { get; set; } = [];

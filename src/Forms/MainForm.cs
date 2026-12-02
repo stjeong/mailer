@@ -225,7 +225,8 @@ public class MainForm : DpiForm
         }
         catch { /* 창 크기가 너무 작을 때 무시 */ }
 
-        SetPreviewVisible(_settings.ShowPreviewPane);   // 저장된 미리 보기 창 표시 상태
+        // 저장된 미리 보기 창 표시 상태 (선택된 메일함이 있으면 그 메일함의 값)
+        SetPreviewVisible(_currentFolder != null ? PreviewVisibleFor(_currentFolder) : _settings.ShowPreviewPane);
         ApplyCheckInterval();
         _ = MonitorLatestVersionAsync(_updateMonitorCancellation.Token);
 
@@ -388,7 +389,7 @@ public class MainForm : DpiForm
         // 보기
         var view = new ToolStripMenuItem("보기(&V)");
         _previewMenu = new ToolStripMenuItem("미리 보기 창(&P)") { ShortcutKeys = Keys.Alt | Keys.P };
-        _previewMenu.Click += (_, _) => SetPreviewVisible(!_settings.ShowPreviewPane);
+        _previewMenu.Click += (_, _) => TogglePreview();
         var refresh = Item("새로 고침", () => { BuildTree(); RefreshList(true); }, Keys.Control | Keys.F5);
         view.DropDownItems.AddRange([_previewMenu, refresh]);
 
@@ -457,7 +458,7 @@ public class MainForm : DpiForm
         // 보기 (홈 탭에 포함)
         var gView = home.AddGroup("보기");
         _previewButton = gView.AddLarge(RibbonGlyph.PreviewPane, "미리 보기", "미리 보기 창 표시/숨기기 (Alt+P)",
-            () => SetPreviewVisible(!_settings.ShowPreviewPane));
+            TogglePreview);
         gView.AddLarge(RibbonGlyph.Refresh, "새로 고침", "폴더 트리와 메일 목록 새로 고침 (Ctrl+F5)", () => { BuildTree(); RefreshList(true); });
 
         // ---- 도구 ----
@@ -893,6 +894,9 @@ public class MainForm : DpiForm
         UpdateWindowTitle();
         UpdateSortGlyph();   // 열 이름 (받는 사람/보낸 사람, 날짜)
         RefreshList(false);
+        // 이 메일함에서 마지막으로 정한 미리 보기 창 표시 여부 (목록을 바꾼 뒤에 적용해야 새 목록 기준으로 미리 보기)
+        bool preview = PreviewVisibleFor(fr);
+        if (preview != _previewVisible) SetPreviewVisible(preview);
     }
 
     // ---- 보관함 폴더 관리 ----
@@ -1287,10 +1291,31 @@ public class MainForm : DpiForm
         }
     }
 
-    /// <summary>미리 보기 창 표시/숨기기 (툴바 버튼과 보기 메뉴 공통, 상태는 설정에 저장)</summary>
+    /// <summary>지금 미리 보기 창이 보이는지</summary>
+    private bool _previewVisible;
+
+    /// <summary>메일함별 미리 보기 설정의 키 ("계정ID/폴더", 보관함 "archive:" + 폴더 ID, Draft "drafts")</summary>
+    private static string PreviewKey(FolderRef fr) =>
+        fr.IsDrafts ? "drafts" : fr.IsArchive ? "archive:" + (fr.ArchiveId ?? "") : $"{fr.AccountId}/{fr.Folder}";
+
+    /// <summary>그 메일함에 저장된 미리 보기 표시 여부 (없으면 기본값)</summary>
+    private bool PreviewVisibleFor(FolderRef fr) =>
+        _settings.PreviewPaneByFolder.TryGetValue(PreviewKey(fr), out var v) ? v : _settings.ShowPreviewPane;
+
+    /// <summary>툴바 버튼·보기 메뉴: 미리 보기 창을 켜고 끄고, 지금 메일함의 값으로 기억 (메일함이 없으면 기본값으로)</summary>
+    private void TogglePreview()
+    {
+        bool visible = !_previewVisible;
+        if (_currentFolder != null) _settings.PreviewPaneByFolder[PreviewKey(_currentFolder)] = visible;
+        else _settings.ShowPreviewPane = visible;
+        SetPreviewVisible(visible);
+        SaveSettings();
+    }
+
+    /// <summary>미리 보기 창 표시/숨기기 (화면만 바꿈. 기억하는 것은 TogglePreview)</summary>
     private void SetPreviewVisible(bool visible)
     {
-        _settings.ShowPreviewPane = visible;
+        _previewVisible = visible;
         _rightSplit.Panel2Collapsed = !visible;
         _previewButton.Checked = visible;
         _previewMenu.Checked = visible;
@@ -1304,7 +1329,7 @@ public class MainForm : DpiForm
     private void ShowPreview()
     {
         // 미리 보기 창이 숨겨져 있으면 내용을 불러오지 않고 읽음 처리도 하지 않음
-        if (!_settings.ShowPreviewPane) return;
+        if (!_previewVisible) return;
         var item = SingleSelected();
         if (item == null)
         {
