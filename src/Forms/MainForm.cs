@@ -1382,7 +1382,8 @@ public class MainForm : DpiForm
         }
     }
 
-    public void NewMail() => OpenCompose(CurrentAccount(), new ComposeDraft());
+    /// <summary>새 메일: HTML Text 모드로 시작</summary>
+    public void NewMail() => OpenCompose(CurrentAccount(), new ComposeDraft { IsHtml = true });
 
     internal void OpenCompose(MailAccount? account, ComposeDraft draft, MailItem? existingDraft = null)
     {
