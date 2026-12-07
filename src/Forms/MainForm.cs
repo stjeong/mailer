@@ -67,6 +67,9 @@ public class MainForm : DpiForm
     private readonly List<System.ComponentModel.Component> _checkCommands = [];
     private readonly List<System.ComponentModel.Component> _stopCommands = [];
     private RibbonButton _checkButton = null!;
+    /// <summary>리본 [새 메일]. Draft 가 있으면 아래쪽 펼침 아이콘으로 Draft 목록(<see cref="_draftsMenu"/>)을 엶</summary>
+    private RibbonButton _newMailButton = null!;
+    private readonly ContextMenuStrip _draftsMenu = new();
     private RibbonButton _previewButton = null!;
     private ToolStripMenuItem _previewMenu = null!;
     private const string CheckButtonText = "보내기/받기";
@@ -423,7 +426,9 @@ public class MainForm : DpiForm
         var home = _ribbon.AddTab("홈");
 
         var gNew = home.AddGroup("새로 만들기");
-        var newMail = gNew.AddLarge(RibbonGlyph.Mail, "새 메일", "새 메일 쓰기 (Ctrl+N)", NewMail);
+        var newMail = gNew.AddLarge(RibbonGlyph.Mail, "새 메일", "새 메일 쓰기 (Ctrl+N)\n아래 ▾: Draft 에 보관한 메일 이어서 쓰기", NewMail);
+        _newMailButton = newMail;
+        _draftsMenu.Opening += DraftsMenu_Opening;
 
         var gSync = home.AddGroup("보내기/받기");
         _checkButton = gSync.AddLarge(RibbonGlyph.Sync, CheckButtonText, "모든 계정의 새 메일 확인 (F9)", async () => await CheckAllAsync());
@@ -776,8 +781,48 @@ public class MainForm : DpiForm
     private TreeNode? FindFolderNode(FolderRef fr) =>
         AllNodes(_tree.Nodes).FirstOrDefault(n => n.Tag is FolderRef r && r == fr);
 
+    /// <summary>Draft 에 보관한 메일이 있을 때만 [새 메일] 아래에 펼침 아이콘</summary>
+    private void UpdateDraftsDropDown() =>
+        _newMailButton.SplitDropDown = _store.DraftCount() > 0 ? _draftsMenu : null;
+
+    /// <summary>[새 메일] 펼침 메뉴: Draft 의 메일 (최근 저장 순). 고르면 메일 쓰기 창에서 이어서 씀</summary>
+    private void DraftsMenu_Opening(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        const int MaxItems = 20;
+        _draftsMenu.Items.Clear();
+        var drafts = _store.GetDraftItems().OrderByDescending(d => d.Date).ToList();
+        if (drafts.Count == 0)
+        {
+            e.Cancel = true;
+            UpdateDraftsDropDown();
+            return;
+        }
+        foreach (var d in drafts.Take(MaxItems))
+        {
+            var subject = string.IsNullOrWhiteSpace(d.Subject) ? "(제목 없음)" : d.Subject;
+            if (subject.Length > 60) subject = subject[..60] + "…";
+            var item = new ToolStripMenuItem(subject.Replace("&", "&&"))
+            {
+                ShortcutKeyDisplayString = d.Date.LocalDateTime.ToString("MM-dd HH:mm"),
+                ToolTipText = string.IsNullOrWhiteSpace(d.To) ? null : "받는 사람: " + d.To
+            };
+            var draft = d;
+            item.Click += (_, _) => OpenDraft(draft);
+            _draftsMenu.Items.Add(item);
+        }
+        if (drafts.Count > MaxItems)
+        {
+            _draftsMenu.Items.Add(new ToolStripSeparator());
+            var all = new ToolStripMenuItem($"Draft 폴더 열기 ({drafts.Count}개)");
+            all.Click += (_, _) => { if (FindFolderNode(FolderRef.Drafts) is { } node) _tree.SelectedNode = node; };
+            _draftsMenu.Items.Add(all);
+        }
+        e.Cancel = false;   // 메뉴가 비어 있던 채로 열리면 WinForms 가 Cancel = true 로 부르므로 채운 뒤 풀어 줌
+    }
+
     private void UpdateFolderCounts()
     {
+        UpdateDraftsDropDown();
         var archiveNames = _store.GetArchiveFolders().ToDictionary(f => f.Id, f => f.Name);
         foreach (var n in AllNodes(_tree.Nodes))
         {

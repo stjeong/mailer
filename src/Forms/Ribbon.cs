@@ -440,12 +440,15 @@ public class RibbonTabHeader : Control
 /// <summary>
 /// 리본 버튼. Large: 아이콘(위) + 글자(아래, "\n" 으로 두 줄 가능). Small: 아이콘(왼쪽) + 글자.
 /// Checked 로 토글 상태 표시, DropDown 을 지정하면 클릭 시 메뉴를 펼칩니다.
+/// SplitDropDown 을 지정한 큰 버튼은 글자 아래에 펼침 아이콘이 생기고, 그 부분을 누르면 메뉴를, 나머지를 누르면 Click 을 실행합니다.
 /// </summary>
 public class RibbonButton : Control
 {
     private bool _large, _checked, _hover, _pressed;
     private string _glyph = "";
     private ContextMenuStrip? _dropDown;
+    private ContextMenuStrip? _splitDropDown;
+    private bool _hoverSplit, _pressedSplit;
 
     public RibbonButton()
     {
@@ -469,6 +472,32 @@ public class RibbonButton : Control
     [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public ContextMenuStrip? DropDown { get => _dropDown; set { _dropDown = value; PerformAutoSize(); } }
 
+    /// <summary>큰 버튼 아래쪽의 펼침 아이콘으로 여는 메뉴 (null 이면 펼침 아이콘 없음)</summary>
+    [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public ContextMenuStrip? SplitDropDown
+    {
+        get => _splitDropDown;
+        set
+        {
+            if (_splitDropDown == value) return;
+            _splitDropDown = value;
+            _hoverSplit = _pressedSplit = false;
+            int oldHeight = Height;
+            PerformAutoSize();
+            // 버튼 높이가 바뀌면 리본 본문 높이를 다시 맞춤 (그룹 이름이 잘리지 않도록)
+            if (Height != oldHeight)
+            {
+                for (var p = Parent; p != null; p = p.Parent)
+                    if (p is RibbonBar bar) { bar.UpdateBodyHeight(); break; }
+            }
+        }
+    }
+
+    private bool HasSplit => _large && _splitDropDown != null;
+    private int SplitHeight => HasSplit ? S(14) : 0;
+    /// <summary>펼침 아이콘 영역 (버튼 아래쪽)</summary>
+    private Rectangle SplitRect => new(0, Height - SplitHeight, Width, SplitHeight);
+
     /// <summary>
     /// 창의 DPI 기준 변환. 숨겨진 탭의 버튼은 아직 핸들이 없어 자기 DeviceDpi 가 모니터 배율 변경을 따라가지 않으므로
     /// 창(Form)의 DPI 를 씁니다.
@@ -486,7 +515,7 @@ public class RibbonButton : Control
             int textW = Lines.Max(l => TextRenderer.MeasureText(l, Font, Size.Empty, TextFormatFlags.NoPrefix).Width);
             int w = Math.Max(textW + ArrowWidth, GlyphSize) + S(14);
             // 실제 글자 줄 수만큼만 높이를 잡음 (항상 2줄을 잡으면 1줄 버튼 아래에 빈 공간이 생김)
-            int h = S(4) + GlyphSize + S(2) + lineH * Lines.Length + S(4);
+            int h = S(4) + GlyphSize + S(2) + lineH * Lines.Length + S(4) + SplitHeight;
             return new Size(Math.Max(w, S(52)), h);
         }
         else
@@ -510,8 +539,23 @@ public class RibbonButton : Control
     internal void RefreshSize() => PerformAutoSize();
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { _hover = false; _pressed = false; Invalidate(); base.OnMouseLeave(e); }
-    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _pressed = true; Invalidate(); } base.OnMouseDown(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = false; _pressed = false; _hoverSplit = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        bool inSplit = HasSplit && SplitRect.Contains(e.Location);
+        if (inSplit != _hoverSplit) { _hoverSplit = inSplit; Invalidate(); }
+        base.OnMouseMove(e);
+    }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left)
+        {
+            _pressed = true;
+            _pressedSplit = HasSplit && SplitRect.Contains(e.Location);
+            Invalidate();
+        }
+        base.OnMouseDown(e);
+    }
     protected override void OnMouseUp(MouseEventArgs e) { _pressed = false; Invalidate(); base.OnMouseUp(e); }
 
     protected override void OnClick(EventArgs e)
@@ -521,8 +565,17 @@ public class RibbonButton : Control
             _dropDown.Show(this, new Point(0, Height));
             return;
         }
+        if (_pressedSplit && _splitDropDown != null)
+        {
+            _pressedSplit = false;
+            ShowSplitDropDown();
+            return;
+        }
         base.OnClick(e);
     }
+
+    /// <summary>펼침 아이콘의 메뉴를 버튼 아래에 엶</summary>
+    public void ShowSplitDropDown() => _splitDropDown?.Show(this, new Point(0, Height));
 
     /// <summary>코드에서 클릭 (테스트/단축키용)</summary>
     public void PerformClick()
@@ -547,6 +600,17 @@ public class RibbonButton : Control
             using var p = new Pen(border!.Value);
             g.FillPath(b, path);
             g.DrawPath(p, path);
+            if (HasSplit)
+            {
+                // 펼침 아이콘 영역 구분선, 그 위에 마우스가 있으면 그 부분을 진하게
+                var split = SplitRect;
+                if (_hoverSplit && Enabled)
+                {
+                    using var hb = new SolidBrush(Color.FromArgb(188, 218, 244));
+                    g.FillRectangle(hb, new Rectangle(split.X + 1, split.Y, split.Width - 2, split.Height - 1));
+                }
+                g.DrawLine(p, split.X + 1, split.Y, split.Right - 2, split.Y);
+            }
         }
 
         var glyphColor = Enabled ? RibbonBar.Accent : SystemColors.GrayText;
@@ -567,6 +631,9 @@ public class RibbonButton : Control
                 TextRenderer.DrawText(g, text, Font, new Rectangle(0, y + i * lineH, Width, lineH), textColor,
                     flags | TextFormatFlags.HorizontalCenter | TextFormatFlags.Top);
             }
+            if (HasSplit)
+                TextRenderer.DrawText(g, RibbonGlyph.ChevronDown, RibbonGlyph.GetFont(S(10)), SplitRect, textColor,
+                    flags | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
         else
         {
