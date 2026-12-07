@@ -23,6 +23,16 @@ public class ComposeForm : DpiForm
     private readonly TextBox _to = new() { Dock = DockStyle.Fill };
     private readonly TextBox _cc = new() { Dock = DockStyle.Fill };
     private readonly TextBox _bcc = new() { Dock = DockStyle.Fill };
+    /// <summary>"참조:" 오른쪽의 펼침 단추: 숨은 참조 칸 보이기/숨기기</summary>
+    private readonly Button _bccToggle = new()
+    {
+        AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FlatStyle = FlatStyle.Flat, TabStop = false,
+        Cursor = Cursors.Hand, Anchor = AnchorStyles.Left, UseMnemonic = false
+    };
+    private readonly ToolTip _toolTip = new();
+    private Label _bccLabel = null!;
+    /// <summary>보내기 단추: 보낸 사람·받는 사람·제목·본문이 모두 있을 때만 사용 가능</summary>
+    private readonly ToolStripButton _send;
     private readonly TextBox _subject = new() { Dock = DockStyle.Fill };
     private readonly ListBox _attachments = new() { Dock = DockStyle.Fill, IntegralHeight = false, SelectionMode = SelectionMode.MultiExtended };
     private readonly ComposeBodyTextBox _body = new()
@@ -93,13 +103,13 @@ public class ComposeForm : DpiForm
         KeyPreview = true;
 
         // 툴바 (ToolStrip 은 배율을 스스로 처리)
-        var send = new ToolStripButton("➤ 보내기") { DisplayStyle = ToolStripItemDisplayStyle.Text, Font = new Font(Font, FontStyle.Bold), ToolTipText = "보내기 (Ctrl+Enter)" };
-        send.Click += async (_, _) => await SendAsync();
+        _send = new ToolStripButton("➤ 보내기") { DisplayStyle = ToolStripItemDisplayStyle.Text, Font = new Font(Font, FontStyle.Bold), ToolTipText = "보내기 (Ctrl+Enter)" };
+        _send.Click += async (_, _) => await SendAsync();
         var attach = new ToolStripButton("첨부 파일 추가") { DisplayStyle = ToolStripItemDisplayStyle.Text };
         attach.Click += (_, _) => AddAttachments();
         var removeAttach = new ToolStripButton("첨부 제거") { DisplayStyle = ToolStripItemDisplayStyle.Text };
         removeAttach.Click += (_, _) => RemoveAttachments();
-        _toolbar.Items.AddRange([send, new ToolStripSeparator(), attach, removeAttach]);
+        _toolbar.Items.AddRange([_send, new ToolStripSeparator(), attach, removeAttach]);
         _toolbar.Padding = S(4, 2, 4, 2);
 
         // 머리글: [이름 열(글자 폭에 맞춤) | 입력 칸]. 행 높이는 입력 칸 높이(글꼴 기준)에 맞춰 자동
@@ -111,8 +121,12 @@ public class ComposeForm : DpiForm
         _headerTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         AddRow("보낸 사람:", _from);
         AddRow("받는 사람:", _to);
-        AddRow("참조:", _cc);
-        AddRow("숨은 참조:", _bcc);
+        AddRow("참조:", _cc, _bccToggle);
+        _bccLabel = AddRow("숨은 참조:", _bcc);
+        _bccToggle.FlatAppearance.BorderSize = 0;
+        _bccToggle.Padding = Padding.Empty;
+        _bccToggle.Margin = S(2, 0, 0, 0);
+        _bccToggle.Click += (_, _) => SetBccVisible(!_bcc.Visible, focus: true);
         AddRow("제목:", _subject);
         _attachLabel = AddRow("첨부:", _attachments);
         _attachLabel.Anchor = AnchorStyles.Left | AnchorStyles.Top;
@@ -148,6 +162,7 @@ public class ComposeForm : DpiForm
         _to.Text = draft.To;
         _cc.Text = draft.Cc;
         _bcc.Text = draft.Bcc;
+        SetBccVisible(!string.IsNullOrWhiteSpace(draft.Bcc));   // 숨은 참조가 비어 있으면 숨김
         _subject.Text = draft.Subject;
         SetBodyFormat(draft.IsHtml, draft.Body);
         _inlineResources.AddRange(draft.InlineResources);
@@ -217,7 +232,7 @@ public class ComposeForm : DpiForm
             _dirty = false;
         };
         FormClosing += ComposeForm_FormClosing;
-        FormClosed += (_, _) => _draftTimer.Dispose();
+        FormClosed += (_, _) => { _draftTimer.Dispose(); _toolTip.Dispose(); };
     }
 
     /// <summary>Ctrl+Enter: 보내기 (본문 편집기(WebView2)에 포커스가 있어도 편집기가 이 처리로 넘겨 줌)</summary>
@@ -225,7 +240,7 @@ public class ComposeForm : DpiForm
     {
         if (keyData == (Keys.Control | Keys.Enter))
         {
-            _ = SendAsync();
+            if (_send.Enabled) _ = SendAsync();   // 보낼 수 없는 상태(빈 칸)에서는 무시
             return true;
         }
         return base.ProcessCmdKey(ref msg, keyData);
@@ -273,6 +288,7 @@ public class ComposeForm : DpiForm
             _body.Visible = !editor;
         }
         finally { _changingBodyFormat = false; }
+        UpdateSendEnabled();
     }
 
     private bool PasteBodyContent(IDataObject data)
@@ -343,15 +359,55 @@ public class ComposeForm : DpiForm
             string.IsNullOrWhiteSpace(Account.SenderName) ? Account.EmailAddress : $"{Account.SenderName} <{Account.EmailAddress}>";
     }
 
-    private Label AddRow(string label, Control control)
+    /// <param name="labelExtra">이름 오른쪽에 함께 둘 컨트롤 (예: 숨은 참조 펼침 단추)</param>
+    private Label AddRow(string label, Control control, Control? labelExtra = null)
     {
         var lbl = new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left, Margin = S(0, 3, 10, 3) };
         int row = _headerTable.RowCount++;
         _headerTable.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         control.Margin = S(0, 3, 0, 3);
-        _headerTable.Controls.Add(lbl, 0, row);
+        if (labelExtra == null) _headerTable.Controls.Add(lbl, 0, row);
+        else
+        {
+            var cell = new FlowLayoutPanel
+            {
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false,
+                Anchor = AnchorStyles.Left, Margin = S(0, 0, 10, 0), Padding = Padding.Empty
+            };
+            lbl.Margin = S(0, 3, 0, 3);
+            cell.Controls.AddRange([lbl, labelExtra]);
+            _headerTable.Controls.Add(cell, 0, row);
+        }
         _headerTable.Controls.Add(control, 1, row);
         return lbl;
+    }
+
+    /// <summary>숨은 참조 칸 보이기/숨기기. 내용이 있으면 숨기지 않음 (보이지 않는 받는 사람에게 보내지 않도록)</summary>
+    private void SetBccVisible(bool visible, bool focus = false)
+    {
+        if (!visible && !string.IsNullOrWhiteSpace(_bcc.Text)) visible = true;
+        _bcc.Visible = _bccLabel.Visible = visible;
+        _bccToggle.Text = visible ? "▴" : "▾";
+        _toolTip.SetToolTip(_bccToggle, visible ? "숨은 참조 숨기기" : "숨은 참조 표시");
+        if (visible && focus) _bcc.Focus();
+    }
+
+    /// <summary>보낸 사람·받는 사람·제목·본문이 모두 있어야 보내기 단추를 쓸 수 있음</summary>
+    private void UpdateSendEnabled()
+    {
+        _send.Enabled = _from.SelectedItem is AccountChoice
+            && !string.IsNullOrWhiteSpace(_to.Text)
+            && !string.IsNullOrWhiteSpace(_subject.Text)
+            && HasBody();
+    }
+
+    private bool HasBody()
+    {
+        var body = BodyText;
+        if (!_htmlText.Checked) return !string.IsNullOrWhiteSpace(body);
+        // HTML: 글자나 그림이 있으면 내용이 있음 (빈 줄·태그만 있는 것은 비어 있음)
+        return body.Contains("<img", StringComparison.OrdinalIgnoreCase)
+            || !string.IsNullOrWhiteSpace(HtmlUtil.HtmlToText(body).Replace(' ', ' '));
     }
 
     private void UpdateAttachmentVisibility()
@@ -391,6 +447,7 @@ public class ComposeForm : DpiForm
     /// </summary>
     private void ContentChanged(bool startsDraft)
     {
+        UpdateSendEnabled();
         _dirty = true;
         if (_sending) return;
         if (DraftId == null)
