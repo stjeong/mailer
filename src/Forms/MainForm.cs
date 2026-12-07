@@ -397,8 +397,13 @@ public class MainForm : DpiForm
         var help = new ToolStripMenuItem("도움말(&H)");
         help.DropDownItems.Add(Item("데이터 폴더 열기", () =>
         {
-            Directory.CreateDirectory(AppPaths.Root);
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppPaths.Root) { UseShellExecute = true });
+            // 시작 메뉴에 TinyExplorer 가 있으면 "texp [경로]", 없으면 Windows 탐색기
+            try { FolderOpener.Open(AppPaths.Root); }
+            catch (Exception ex)
+            {
+                Log.Error("open data folder", ex);
+                MessageBox.Show(this, "폴더를 열 수 없습니다.\n" + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }));
         _updateMenu = Item("최신 버전 업데이트(&U)...", async () => await CheckForUpdateAsync());
         help.DropDownItems.Add(_updateMenu);

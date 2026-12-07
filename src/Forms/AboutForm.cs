@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using MailClient.Services;
 
 namespace MailClient.Forms;
@@ -79,8 +78,7 @@ public class AboutForm : DpiForm
     {
         try
         {
-            Directory.CreateDirectory(AppPaths.Root);
-            Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { AppPaths.Root }, UseShellExecute = false });
+            FolderOpener.Open(AppPaths.Root);   // TinyExplorer 가 있으면 texp, 없으면 탐색기
         }
         catch (Exception ex)
         {
