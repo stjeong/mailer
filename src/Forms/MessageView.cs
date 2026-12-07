@@ -128,12 +128,6 @@ public class MessageView : UserControl, IDpiAware
     private bool _browserFailed;
     private TextBox? _fallback;
 
-    /// <summary>모든 본문 창이 함께 쓰는 WebView2 환경 (사용자 데이터 폴더: 데이터 위치\WebView2)</summary>
-    private static Task<CoreWebView2Environment>? s_environment;
-
-    private static Task<CoreWebView2Environment> BrowserEnvironment =>
-        s_environment ??= CoreWebView2Environment.CreateAsync(null, Path.Combine(AppPaths.Root, "WebView2"));
-
     /// <summary>본문(WebView2)을 쓸 수 있으면 true. 초기화 전이거나 WebView2 런타임이 없으면 false</summary>
     internal bool BrowserReady => _browser.CoreWebView2 != null;
 
@@ -142,7 +136,7 @@ public class MessageView : UserControl, IDpiAware
         if (_browser.CoreWebView2 != null || _browserFailed) return;
         try
         {
-            await _browser.EnsureCoreWebView2Async(await BrowserEnvironment);
+            await _browser.EnsureCoreWebView2Async(await WebViewSupport.Environment);
         }
         catch (Exception ex)
         {
@@ -172,8 +166,7 @@ public class MessageView : UserControl, IDpiAware
         core.NavigationStarting += Browser_NavigationStarting;
         core.NewWindowRequested += Browser_NewWindowRequested;
         core.ContextMenuRequested += Browser_ContextMenuRequested;
-        if (BrowserController() is { } controller) controller.AcceleratorKeyPressed += Browser_AcceleratorKeyPressed;
-        else Log.Error("webview2 keys", new InvalidOperationException("CoreWebView2Controller not found"));
+        WebViewSupport.RouteShortcuts(_browser, ProcessCmdKey);   // 본문에서 누른 Ctrl+D, Esc, 메뉴 단축키 등을 창으로
         Navigate();
     }
 
@@ -252,50 +245,8 @@ public class MessageView : UserControl, IDpiAware
         "copy", "selectAll", "print", "copyLinkLocation", "copyImage", "copyImageLocation", "saveImageAs", "openLinkInNewWindow"
     };
 
-    private void Browser_ContextMenuRequested(object? sender, CoreWebView2ContextMenuRequestedEventArgs e)
-    {
-        var items = e.MenuItems;
-        for (int i = items.Count - 1; i >= 0; i--)
-            if (items[i].Kind != CoreWebView2ContextMenuItemKind.Separator && !ContextMenuItems.Contains(items[i].Name))
-                items.RemoveAt(i);
-        // 앞뒤와 연속된 구분선 정리
-        for (int i = items.Count - 1; i >= 0; i--)
-        {
-            bool sep = items[i].Kind == CoreWebView2ContextMenuItemKind.Separator;
-            if (sep && (i == 0 || i == items.Count - 1 || items[i - 1].Kind == CoreWebView2ContextMenuItemKind.Separator))
-                items.RemoveAt(i);
-        }
-    }
-
-    // ---------- 단축키 ----------
-
-    /// <summary>WinForms WebView2 컨트롤이 내부에 둔 CoreWebView2Controller (공개 속성이 없어 리플렉션으로 찾음)</summary>
-    private CoreWebView2Controller? BrowserController() =>
-        typeof(WebView2).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-            .Where(f => f.FieldType == typeof(CoreWebView2Controller))
-            .Select(f => f.GetValue(_browser) as CoreWebView2Controller)
-            .FirstOrDefault(c => c != null);
-
-    /// <summary>
-    /// 본문(WebView2)에 포커스가 있을 때 누른 단축키를 창의 단축키 처리(ProcessCmdKey: 메뉴 단축키, 창의 Ctrl+D 등)로 넘깁니다.
-    /// WebView2 는 별도 프로세스에서 키를 받으므로 그대로는 창까지 오지 않습니다.
-    /// 넘기는 키: Ctrl/Alt 조합, Esc, F1~F24. 화살표·PgUp/PgDn·Delete 등은 본문이 그대로 처리 (스크롤, 선택)
-    /// </summary>
-    private void Browser_AcceleratorKeyPressed(object? sender, CoreWebView2AcceleratorKeyPressedEventArgs e)
-    {
-        if (e.KeyEventKind is not (CoreWebView2KeyEventKind.KeyDown or CoreWebView2KeyEventKind.SystemKeyDown)) return;
-        var key = (Keys)e.VirtualKey;
-        if (key is Keys.ControlKey or Keys.ShiftKey or Keys.Menu or Keys.LControlKey or Keys.RControlKey
-            or Keys.LShiftKey or Keys.RShiftKey or Keys.LMenu or Keys.RMenu or Keys.LWin or Keys.RWin) return;
-        var modifiers = ModifierKeys;
-        bool shortcut = (modifiers & (Keys.Control | Keys.Alt)) != 0 || key == Keys.Escape || key is >= Keys.F1 and <= Keys.F24;
-        if (!shortcut) return;
-
-        const int WM_KEYDOWN = 0x0100, WM_SYSKEYDOWN = 0x0104;
-        var msg = System.Windows.Forms.Message.Create(_browser.Handle, e.KeyEventKind == CoreWebView2KeyEventKind.SystemKeyDown ? WM_SYSKEYDOWN : WM_KEYDOWN,
-            (nint)e.VirtualKey, (nint)e.KeyEventLParam);
-        if (ProcessCmdKey(ref msg, key | modifiers)) e.Handled = true;
-    }
+    private void Browser_ContextMenuRequested(object? sender, CoreWebView2ContextMenuRequestedEventArgs e) =>
+        WebViewSupport.TrimContextMenu(e.MenuItems, ContextMenuItems.Contains);
 
     // ---------- 화면 배율 ----------
 

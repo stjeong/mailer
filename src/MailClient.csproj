@@ -25,6 +25,8 @@
   <ItemGroup>
     <!-- 앱 기본 OAuth 클라이언트 ID (실행 파일에 포함) -->
     <EmbeddedResource Include="oauth-clients.json" LogicalName="oauth-clients.json" />
+    <!-- 메일 쓰기 창의 HTML 편집기 스크립트 -->
+    <EmbeddedResource Include="Forms\HtmlComposeEditor.js" LogicalName="HtmlComposeEditor.js" />
     <!-- 창·알림 영역 아이콘 (크기별 이미지를 그대로 쓰기 위해 리소스로도 포함) -->
   </ItemGroup>
 

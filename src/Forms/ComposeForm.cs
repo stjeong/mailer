@@ -32,6 +32,8 @@ public class ComposeForm : DpiForm
     };
     private readonly RadioButton _plainText = new() { Text = "Plain Text", AutoSize = true };
     private readonly RadioButton _htmlText = new() { Text = "HTML Text", AutoSize = true };
+    /// <summary>HTML 메일 본문 편집기 (서식이 보이는 편집). WebView2 를 쓸 수 없으면 _body 에서 HTML 소스를 편집</summary>
+    private readonly HtmlComposeEditor _htmlEditor = new() { Dock = DockStyle.Fill, Visible = false };
     private readonly Label _htmlHint = new() { Text = "HTML 소스 편집", AutoSize = true };
     private readonly List<MimePart> _inlineResources = [];
     private (string Html, string Plain)? _previousHtml;
@@ -125,6 +127,7 @@ public class ComposeForm : DpiForm
         bodyFormats.Controls.AddRange([_plainText, _htmlText, _htmlHint]);
         var bodyPanel = new Panel { Dock = DockStyle.Fill, Padding = S(8, 6, 8, 6), BackColor = SystemColors.Window, BorderStyle = BorderStyle.FixedSingle };
         bodyPanel.Controls.Add(_body);
+        bodyPanel.Controls.Add(_htmlEditor);
         // 머리글과 본문 사이 여백
         var bodyHost = new Panel { Dock = DockStyle.Fill, Padding = S(10, 0, 10, 10) };
         bodyHost.Controls.Add(bodyPanel);
@@ -146,9 +149,7 @@ public class ComposeForm : DpiForm
         _cc.Text = draft.Cc;
         _bcc.Text = draft.Bcc;
         _subject.Text = draft.Subject;
-        _body.Text = draft.Body;
-        _plainText.Checked = !draft.IsHtml;
-        _htmlText.Checked = _htmlHint.Visible = _body.HtmlMode = draft.IsHtml;
+        SetBodyFormat(draft.IsHtml, draft.Body);
         _inlineResources.AddRange(draft.InlineResources);
         foreach (var e in draft.ForwardedAttachments)
             _attachments.Items.Add(new AttachmentEntry { Entity = e });
@@ -165,6 +166,19 @@ public class ComposeForm : DpiForm
             if (!_changingBodyFormat) ConvertBodyFormat(_htmlText.Checked);
         };
         _body.PasteContent = PasteBodyContent;
+        _htmlEditor.ContentChanged += (_, _) =>
+        {
+            if (!_changingBodyFormat) ContentChanged(startsDraft: true);
+        };
+        _htmlEditor.FilesDropped += AddFiles;
+        _htmlEditor.ResolveContentId = id => _inlineResources.FirstOrDefault(p => string.Equals(p.ContentId, id, StringComparison.OrdinalIgnoreCase));
+        _htmlEditor.AddInlineImage = AddInlineImage;
+        _htmlEditor.EditorFailed += (_, _) =>
+        {
+            // 서식 편집기를 시작하지 못함: HTML 소스 편집으로 대신함
+            if (_htmlText.Checked) SetBodyFormat(true, _htmlEditor.Html);
+            _status.Text = _htmlEditor.FailureMessage ?? "";
+        };
         foreach (var tb in new[] { _to, _cc, _bcc })
         {
             tb.TextChanged += (_, _) => ContentChanged(startsDraft: false);
@@ -188,18 +202,11 @@ public class ComposeForm : DpiForm
             };
         }
 
-        KeyDown += async (_, e) =>
-        {
-            if (e.Control && e.KeyCode == Keys.Enter)
-            {
-                e.SuppressKeyPress = true;
-                await SendAsync();
-            }
-        };
 
         Shown += (_, _) =>
         {
             if (string.IsNullOrWhiteSpace(_to.Text)) _to.Focus();
+            else if (_htmlEditor.Visible) _htmlEditor.FocusEditor();
             else
             {
                 _body.Focus();
@@ -213,9 +220,27 @@ public class ComposeForm : DpiForm
         FormClosed += (_, _) => _draftTimer.Dispose();
     }
 
+    /// <summary>Ctrl+Enter: 보내기 (본문 편집기(WebView2)에 포커스가 있어도 편집기가 이 처리로 넘겨 줌)</summary>
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == (Keys.Control | Keys.Enter))
+        {
+            _ = SendAsync();
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    /// <summary>서식 편집기로 HTML 본문을 편집 중이면 true (아니면 _body 가 일반 텍스트 또는 HTML 소스)</summary>
+    private bool UsingHtmlEditor => _htmlText.Checked && !_htmlEditor.Failed;
+
+    /// <summary>현재 본문 (일반 텍스트 또는 HTML)</summary>
+    private string BodyText => UsingHtmlEditor ? _htmlEditor.Html : _body.Text;
+
     private void ConvertBodyFormat(bool toHtml)
     {
-        string current = _body.Text;
+        // 라디오 버튼은 이미 바뀐 상태이므로 바뀌기 전 형식의 편집기에서 읽음
+        string current = toHtml || _htmlEditor.Failed ? _body.Text : _htmlEditor.Html;
         if (toHtml && _previousHtml is { } previous && current == previous.Plain)
             SetBodyFormat(true, previous.Html);
         else if (toHtml)
@@ -236,9 +261,16 @@ public class ComposeForm : DpiForm
         {
             _htmlText.Checked = isHtml;
             _plainText.Checked = !isHtml;
-            _htmlHint.Visible = isHtml;
-            _body.HtmlMode = isHtml;
-            _body.Text = text;
+            bool editor = UsingHtmlEditor;
+            _htmlHint.Visible = isHtml && !editor;   // 서식 편집기를 쓸 수 없을 때만 (HTML 소스 편집)
+            if (editor)
+            {
+                _htmlEditor.SetHtml(text);
+                _body.Text = "";
+            }
+            else _body.Text = text.Replace(HtmlComposeEditor.CaretMarker, "");
+            _htmlEditor.Visible = editor;
+            _body.Visible = !editor;
         }
         finally { _changingBodyFormat = false; }
     }
@@ -255,14 +287,7 @@ public class ComposeForm : DpiForm
             using (var png = new MemoryStream())
             {
                 bitmap.Save(png, System.Drawing.Imaging.ImageFormat.Png);
-                var part = new MimePart("image", "png")
-                {
-                    Content = new MimeContent(new MemoryStream(png.ToArray())),
-                    ContentId = MimeUtils.GenerateMessageId(),
-                    ContentTransferEncoding = ContentEncoding.Base64
-                };
-                _inlineResources.Add(part);
-                html = $"<img src=\"cid:{part.ContentId}\" alt=\"\">";
+                html = $"<img src=\"cid:{AddInlineImage("image/png", png.ToArray())}\" alt=\"\">";
             }
         }
         else if (data.GetData(DataFormats.UnicodeText) is string text)
@@ -283,11 +308,32 @@ public class ComposeForm : DpiForm
             string current = _body.Text;
             string before = HtmlUtil.PlainTextToHtml(current[..start]);
             string after = HtmlUtil.PlainTextToHtml(current[end..]);
+            if (!_htmlEditor.Failed)
+            {
+                // 서식 편집기로 바꾸고 붙여넣은 내용 뒤에 커서
+                SetBodyFormat(true, before + html + HtmlComposeEditor.CaretMarker + after);
+                _htmlEditor.FocusEditor();
+                ContentChanged(startsDraft: true);
+                return true;
+            }
             SetBodyFormat(true, before + after);
             _body.Select(before.Length, 0);
         }
         _body.SelectedText = html;
         return true;
+    }
+
+    /// <summary>그림을 인라인 첨부(cid)로 추가하고 Content-ID 를 돌려줌</summary>
+    private string AddInlineImage(string mimeType, byte[] data)
+    {
+        var part = new MimePart(mimeType)
+        {
+            Content = new MimeContent(new MemoryStream(data)),
+            ContentId = MimeUtils.GenerateMessageId(),
+            ContentTransferEncoding = ContentEncoding.Base64
+        };
+        _inlineResources.Add(part);
+        return part.ContentId;
     }
 
     private sealed class AccountChoice(MailAccount account)
@@ -363,7 +409,7 @@ public class ComposeForm : DpiForm
         Cc = _cc.Text,
         Bcc = _bcc.Text,
         Subject = _subject.Text,
-        Body = _body.Text,
+        Body = BodyText,
         IsHtml = _htmlText.Checked,
         InlineResources = _inlineResources,
         InReplyTo = _draft.InReplyTo,
@@ -423,6 +469,8 @@ public class ComposeForm : DpiForm
         if (string.IsNullOrWhiteSpace(_subject.Text) &&
             MessageBox.Show(this, "제목 없이 보내시겠습니까?", "보내기", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             return;
+
+        if (UsingHtmlEditor) await _htmlEditor.FlushAsync();   // 방금 입력한 내용까지
 
         MimeMessage message;
         try
