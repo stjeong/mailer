@@ -194,7 +194,7 @@ internal sealed partial class HtmlComposeEditor : UserControl
 
     private static string BuildPage(string body) =>
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
-        "<style>html{height:100%}body{font-family:'Malgun Gothic','Segoe UI',sans-serif;font-size:10pt;margin:8px;" +
+        "<style>html{height:100%;font-family:'Malgun Gothic','Segoe UI',sans-serif;font-size:13px}body{margin:8px;" +
         "min-height:calc(100% - 16px);outline:none;word-wrap:break-word}img{max-width:100%}</style>" +
         "<script src=\"" + Origin + "editor.js\" defer></script>" +
         "</head><body contenteditable=\"true\" spellcheck=\"false\">" + body + "</body></html>";

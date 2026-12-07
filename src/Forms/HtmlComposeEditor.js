@@ -1,6 +1,6 @@
 // 메일 쓰기 창의 HTML 편집기 (HtmlComposeEditor 가 https://compose.mailclient.invalid/editor.js 로 제공)
 // - 본문(body)은 contenteditable. 내용이 바뀌면 innerHTML 을 창으로 보냄 ({type:'html'})
-// - 줄 맨 앞에서 "*" + Space: 글머리 기호 목록으로 바꿈
+// - 줄 맨 앞에서 "*" + Space: 글머리 기호 목록으로 바꿈. 목록 항목에서 Tab/Shift+Tab: 들여쓰기/내어쓰기
 // - 그림 붙여넣기: 창으로 보내 인라인 첨부(cid)로 만든 뒤 mailEditor.insertImage 로 넣음 ({type:'image'})
 // - 파일 끌어 놓기: 창의 첨부 목록에 추가 ({type:'files'} + 파일 개체)
 (() => {
@@ -69,6 +69,17 @@
         sel.addRange(range);
         document.execCommand('delete');                  // "* " 지우기 (Ctrl+Z 로 되돌릴 수 있음)
         document.execCommand('insertUnorderedList');     // <ul><li>
+    });
+
+    // ---------- 목록 항목에서 Tab: 들여쓰기(한 단계 아래 목록), Shift+Tab: 내어쓰기 ----------
+    body.addEventListener('keydown', e => {
+        if (e.key !== 'Tab' || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
+        const sel = getSelection();
+        const node = sel.rangeCount ? sel.getRangeAt(0).startContainer : null;
+        const el = node && (node.nodeType === 1 ? node : node.parentElement);
+        if (!el || !el.closest('li') || !body.contains(el)) return;   // 목록 밖의 Tab 은 그대로
+        e.preventDefault();
+        document.execCommand(e.shiftKey ? 'outdent' : 'indent');   // Ctrl+Z 로 되돌릴 수 있음
     });
 
     // ---------- 그림 붙여넣기 ----------
