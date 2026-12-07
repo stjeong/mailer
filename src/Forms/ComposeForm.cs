@@ -148,7 +148,7 @@ public class ComposeForm : DpiForm
         _subject.Text = draft.Subject;
         _body.Text = draft.Body;
         _plainText.Checked = !draft.IsHtml;
-        _htmlText.Checked = _htmlHint.Visible = draft.IsHtml;
+        _htmlText.Checked = _htmlHint.Visible = _body.HtmlMode = draft.IsHtml;
         _inlineResources.AddRange(draft.InlineResources);
         foreach (var e in draft.ForwardedAttachments)
             _attachments.Items.Add(new AttachmentEntry { Entity = e });
@@ -237,6 +237,7 @@ public class ComposeForm : DpiForm
             _htmlText.Checked = isHtml;
             _plainText.Checked = !isHtml;
             _htmlHint.Visible = isHtml;
+            _body.HtmlMode = isHtml;
             _body.Text = text;
         }
         finally { _changingBodyFormat = false; }
