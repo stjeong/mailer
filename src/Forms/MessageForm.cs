@@ -8,6 +8,10 @@ public class MessageForm : DpiForm
 {
     /// <summary>삭제 후 창 닫기 (리본 [삭제], Ctrl+D)</summary>
     private readonly Action _delete;
+    /// <summary>창 단축키 (처리했으면 true)</summary>
+    private readonly Func<Keys, bool> _shortcut;
+
+    private static bool Run(Action action) { action(); return true; }
 
     public MessageForm(MainForm owner, MailItem item, MimeMessage message)
     {
@@ -20,7 +24,6 @@ public class MessageForm : DpiForm
                         Math.Min(LogicalToDeviceUnits(700), work.Height * 9 / 10));
         StartPosition = FormStartPosition.CenterParent;
         Icon = AppIcon.Window;
-        KeyPreview = true;
 
         var view = new MessageView { Dock = DockStyle.Fill, LeftAlignHtml = owner.HtmlLeftAlign };
 
@@ -40,28 +43,24 @@ public class MessageForm : DpiForm
         Controls.Add(view);
         Controls.Add(ribbon);
 
-        KeyDown += (_, e) =>
+        _shortcut = keys => keys switch
         {
-            if (e.KeyCode == Keys.Escape) Close();
-            else if (e.Control && e.KeyCode == Keys.R) { owner.Reply(item, message, e.Shift); e.Handled = true; }
-            else if (e.Control && e.KeyCode == Keys.F) { owner.Forward(item, message); e.Handled = true; }
-            else if (e.Control && e.KeyCode == Keys.P) { view.Print(); e.Handled = true; }
+            Keys.Escape => Run(Close),
+            Keys.Control | Keys.R => Run(() => owner.Reply(item, message, false)),
+            Keys.Control | Keys.Shift | Keys.R => Run(() => owner.Reply(item, message, true)),
+            Keys.Control | Keys.F => Run(() => owner.Forward(item, message)),
+            Keys.Control | Keys.P => Run(view.Print),
+            Keys.Control | Keys.D => Run(_delete),
+            _ => false
         };
 
         Load += (_, _) => view.ShowMessage(message);
     }
 
     /// <summary>
-    /// Ctrl+D: 삭제. 본문(WebBrowser)에 포커스가 있어도 동작하도록 KeyDown 이 아니라 여기서 처리
-    /// (WebBrowser 의 Ctrl+D "즐겨찾기 추가"보다 먼저)
+    /// 단축키: Esc 닫기, Ctrl+R 회신, Ctrl+Shift+R 전체 회신, Ctrl+F 전달, Ctrl+P 인쇄, Ctrl+D 삭제.
+    /// 본문(WebView2)에 포커스가 있을 때도 WebView2 가 이 처리로 넘겨 주므로 KeyDown 이 아니라 여기서 처리
     /// </summary>
-    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
-    {
-        if (keyData == (Keys.Control | Keys.D))
-        {
-            _delete();
-            return true;
-        }
-        return base.ProcessCmdKey(ref msg, keyData);
-    }
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData) =>
+        _shortcut(keyData) || base.ProcessCmdKey(ref msg, keyData);
 }

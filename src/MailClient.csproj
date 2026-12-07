@@ -10,7 +10,7 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <RootNamespace>MailClient</RootNamespace>
     <AssemblyName>MailClient</AssemblyName>
-    <Version>1.0.19</Version>
+    <Version>1.0.20</Version>
     <!-- 실행 파일 아이콘 (탐색기, 바로 가기, 작업 표시줄) -->
     <ApplicationIcon>app.ico</ApplicationIcon>
   </PropertyGroup>
@@ -18,6 +18,7 @@
   <ItemGroup>
     <PackageReference Include="MailKit" Version="5.0.0" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="9.0.23" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.0" />
   </ItemGroup>
 
@@ -26,5 +27,12 @@
     <EmbeddedResource Include="oauth-clients.json" LogicalName="oauth-clients.json" />
     <!-- 창·알림 영역 아이콘 (크기별 이미지를 그대로 쓰기 위해 리소스로도 포함) -->
   </ItemGroup>
+
+  <!-- WebView2 패키지가 WPF 용 어셈블리도 참조로 추가함: WinForms 만 쓰므로 빼서 WindowsBase 버전 충돌 경고(MSB3277)를 없앰 -->
+  <Target Name="RemoveWebView2Wpf" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
 
 </Project>

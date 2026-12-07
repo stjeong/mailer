@@ -80,7 +80,7 @@ public static partial class HtmlUtil
         return s.Replace("\r\n", "\n").Replace("\n", Environment.NewLine).Trim();
     }
 
-    /// <summary>메시지를 WebBrowser 표시용 HTML 로 변환 (cid: 인라인 이미지 포함, 스크립트 제거)</summary>
+    /// <summary>메시지를 본문(WebView2) 표시용 HTML 로 변환 (cid: 인라인 이미지 포함, 스크립트 제거)</summary>
     /// <param name="leftAlign">HTML 메일이 바깥 틀을 가운데 배치해도 왼쪽 정렬로 표시</param>
     public static string BuildDisplayHtml(MimeMessage message, bool leftAlign = false)
     {
@@ -103,7 +103,6 @@ public static partial class HtmlUtil
 
         var sb = new StringBuilder();
         sb.Append("<!DOCTYPE html><html><head><meta charset=\"utf-8\">");
-        sb.Append("<meta http-equiv=\"X-UA-Compatible\" content=\"IE=edge\">");
         sb.Append("<style>body{font-family:'Malgun Gothic','Segoe UI',sans-serif;font-size:10pt;margin:8px;}img{max-width:100%;}</style>");
         sb.Append("</head><body>");
         sb.Append(body);
