@@ -34,8 +34,9 @@ public class MessageView : UserControl, IDpiAware
         _header = new TableLayoutPanel
         {
             Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2,
-            BackColor = SystemColors.ControlLightLight, Padding = S(12, 8, 12, 8)
+            Padding = S(12, 8, 12, 8)
         };
+        Theme.Bind(_header, h => h.BackColor = Theme.IsDark ? SystemColors.Window : SystemColors.ControlLightLight);
         _header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         _header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
@@ -55,7 +56,8 @@ public class MessageView : UserControl, IDpiAware
         AddRow("날짜", _date);
         AddRow("첨부", _attachments);
 
-        _browser = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.White };
+        _browser = new WebView2 { Dock = DockStyle.Fill };
+        Theme.Bind(_browser, Theme.ApplyTo);
         _browser.HandleCreated += (_, _) => _ = InitializeBrowserAsync();
 
         var separator = new Label { Dock = DockStyle.Top, Height = 1, BackColor = SystemColors.ControlDark };
@@ -166,6 +168,7 @@ public class MessageView : UserControl, IDpiAware
         core.NavigationStarting += Browser_NavigationStarting;
         core.NewWindowRequested += Browser_NewWindowRequested;
         core.ContextMenuRequested += Browser_ContextMenuRequested;
+        Theme.ApplyTo(_browser);
         WebViewSupport.RouteShortcuts(_browser, ProcessCmdKey);   // 본문에서 누른 Ctrl+D, Esc, 메뉴 단축키 등을 창으로
         Navigate();
     }
@@ -297,6 +300,7 @@ public class MessageView : UserControl, IDpiAware
         foreach (var att in atts)
         {
             var link = new LinkLabel { Text = AttachmentName(att), AutoSize = true, Tag = att, UseMnemonic = false, Margin = S(0, 1, 12, 1) };
+            Theme.BindLink(link);
             link.LinkClicked += Attachment_Clicked;
             _attachments.Controls.Add(link);
         }

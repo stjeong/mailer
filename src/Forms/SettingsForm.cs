@@ -34,7 +34,7 @@ public class SettingsForm : DpiForm
     private readonly ListEditor _keywords = new("제목에 있으면 +3점, 본문에 있으면 +1점 (키워드 점수 최대 8점)", "키워드");
 
     /// <summary>규칙 목록 (체크 상자 = 사용 여부)</summary>
-    private readonly ListView _ruleList = new()
+    private readonly MailListView _ruleList = new()
     {
         Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = true,
         CheckBoxes = true, Margin = Padding.Empty
@@ -49,7 +49,7 @@ public class SettingsForm : DpiForm
 
     private readonly MailStore? _store;
     /// <summary>저장된 보낸 사람 목록 (읽은 메일의 보낸 사람, 받는 사람 추천용)</summary>
-    private readonly ListView _senderList = new()
+    private readonly MailListView _senderList = new()
     {
         Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = true, Margin = Padding.Empty
     };
@@ -82,7 +82,7 @@ public class SettingsForm : DpiForm
         ClientSize = new Size(S(660), S(560));
         MinimumSize = new Size(S(560), S(460));
 
-        var tabs = new TabControl { Dock = DockStyle.Fill, Padding = new Point(S(12), S(4)) };
+        var tabs = new ThemedTabControl { Dock = DockStyle.Fill, Padding = new Point(S(12), S(4)) };
         tabs.TabPages.Add(BuildGeneralTab());
         tabs.TabPages.Add(BuildJunkTab());
         tabs.TabPages.Add(BuildRuleTab());
@@ -219,7 +219,7 @@ public class SettingsForm : DpiForm
 
     private TabPage BuildGeneralTab()
     {
-        var page = new TabPage("일반") { UseVisualStyleBackColor = true };
+        var page = new TabPage("일반");
         var t = NewTable(1);
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         AddAutoRow(t, NumberRow("새 메일 확인 주기", _interval, 80, "분마다 (1~1440, 기본 5분)"));
@@ -296,7 +296,7 @@ public class SettingsForm : DpiForm
 
     private TabPage BuildJunkTab()
     {
-        var page = new TabPage("정크 메일") { UseVisualStyleBackColor = true };
+        var page = new TabPage("정크 메일");
         var t = NewTable(1);
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
@@ -311,7 +311,7 @@ public class SettingsForm : DpiForm
             Text = "허용 목록은 다른 모든 규칙보다 우선합니다. 그다음 차단 목록, 마지막으로 점수 규칙을 적용합니다."
         });
 
-        var junkTabs = new TabControl { Dock = DockStyle.Fill, Margin = Padding.Empty };
+        var junkTabs = new ThemedTabControl { Dock = DockStyle.Fill, Margin = Padding.Empty };
         junkTabs.TabPages.Add(Page("허용 주소", _safeSenders));
         junkTabs.TabPages.Add(Page("허용 도메인", _safeDomains));
         junkTabs.TabPages.Add(Page("차단 주소", _blockedSenders));
@@ -333,7 +333,7 @@ public class SettingsForm : DpiForm
 
     private TabPage BuildRuleTab()
     {
-        var page = new TabPage("규칙") { UseVisualStyleBackColor = true };
+        var page = new TabPage("규칙");
         var t = NewTable(2);
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -400,7 +400,7 @@ public class SettingsForm : DpiForm
 
     private TabPage BuildSenderTab(MailStore store)
     {
-        var page = new TabPage("보낸 사람") { UseVisualStyleBackColor = true };
+        var page = new TabPage("보낸 사람");
         var t = NewTable(2);
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -645,7 +645,7 @@ public class SettingsForm : DpiForm
 
     private TabPage Page(string title, Control content)
     {
-        var p = new TabPage(title) { Padding = S(10, 10, 10, 10), UseVisualStyleBackColor = true };
+        var p = new TabPage(title) { Padding = S(10, 10, 10, 10) };
         content.Dock = DockStyle.Fill;
         p.Controls.Add(content);
         return p;

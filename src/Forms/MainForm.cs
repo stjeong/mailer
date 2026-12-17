@@ -72,14 +72,17 @@ public class MainForm : DpiForm
     private readonly ContextMenuStrip _draftsMenu = new();
     private RibbonButton _previewButton = null!;
     private ToolStripMenuItem _previewMenu = null!;
+    private ToolStripMenuItem _darkMenu = null!;
     private const string CheckButtonText = "보내기/받기";
 
     private readonly System.Windows.Forms.Timer _serverSyncTimer = new() { Interval = 1500 };
     private readonly HashSet<string> _serverSyncPending = [];
 
-    public MainForm()
+    public MainForm() : this(SettingsService.Load()) { }
+
+    public MainForm(AppSettings settings)
     {
-        _settings = SettingsService.Load();
+        _settings = settings;
         _store = OpenInitialStore();
         _mail = new MailService(_store, () => _settings.Junk, () => _settings.Rules);
 
@@ -103,6 +106,7 @@ public class MainForm : DpiForm
         BuildListContextMenu();
         BuildTreeContextMenu();
 
+        Theme.BindStatusStrip(_statusStrip);
         _statusStrip.Items.AddRange([_status, _countLabel, _nextCheckLabel]);
 
         Controls.Add(_mainSplit);
@@ -187,21 +191,23 @@ public class MainForm : DpiForm
         int S(int v) => LogicalToDeviceUnits(v);
         var bar = new TableLayoutPanel
         {
-            Dock = DockStyle.Top, AutoSize = true, ColumnCount = 3, Padding = new Padding(S(6), S(5), S(6), S(5)),
-            BackColor = Color.FromArgb(250, 250, 250)
+            Dock = DockStyle.Top, AutoSize = true, ColumnCount = 3, Padding = new Padding(S(6), S(5), S(6), S(5))
         };
+        Theme.Bind(bar, b => b.BackColor = Theme.RibbonBody);
         bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var icon = new Label
         {
-            Text = RibbonGlyph.Search, Font = RibbonGlyph.GetFont(S(16)), ForeColor = Color.FromArgb(96, 96, 96),
+            Text = RibbonGlyph.Search, Font = RibbonGlyph.GetFont(S(16)),
             AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, S(6), 0)
         };
+        Theme.Bind(icon, i => i.ForeColor = Theme.SubtleText);
         _searchBox.Dock = DockStyle.Fill;
         _searchBox.Margin = Padding.Empty;
         _searchBox.PlaceholderText = "현재 폴더에서 검색 (제목 / 보낸 사람 / 받는 사람)";
         var clear = new LinkLabel { Text = "지우기", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(S(8), 0, 0, 0), Visible = false };
+        Theme.BindLink(clear);
         clear.LinkClicked += (_, _) => { _searchBox.Clear(); _searchBox.Focus(); };
         _searchBox.TextChanged += (_, _) => { clear.Visible = _searchBox.TextLength > 0; RefreshList(true); };
         _searchBox.KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) { _searchBox.Clear(); e.SuppressKeyPress = true; } };
@@ -209,7 +215,8 @@ public class MainForm : DpiForm
         bar.Controls.Add(_searchBox, 1, 0);
         bar.Controls.Add(clear, 2, 0);
 
-        var line = new Label { Dock = DockStyle.Bottom, Height = 1, BackColor = Color.FromArgb(218, 218, 218) };
+        var line = new Label { Dock = DockStyle.Bottom, Height = 1 };
+        Theme.Bind(line, l => l.BackColor = Theme.Border);
         bar.Controls.Add(line, 0, 1);
         bar.SetColumnSpan(line, 3);
         return bar;
@@ -290,14 +297,40 @@ public class MainForm : DpiForm
     /// <summary>잠금 해제 후 메일 확인까지 기다리는 시간 (Wi-Fi·VPN 등 네트워크가 다시 연결될 시간)</summary>
     internal static TimeSpan UnlockCheckDelay { get; set; } = TimeSpan.FromSeconds(5);
 
+    /// <summary>이 프로세스의 세션이 지금 콘솔(물리 화면·키보드)에 연결돼 있는지.</summary>
+    private static bool IsConsoleSession()
+    {
+        uint console = WTSGetActiveConsoleSessionId();
+        return console != 0xFFFFFFFF   // 콘솔에 붙은 세션이 없음 (세션 전환 중)
+            && console == (uint)System.Diagnostics.Process.GetCurrentProcess().SessionId
+            && !SystemInformation.TerminalServerSession;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern uint WTSGetActiveConsoleSessionId();
+
+    /// <summary>마지막으로 잠금 해제 확인을 예약한 시각. ConsoleConnect 와 SessionUnlock 이 연달아 와도 한 번만 확인한다.</summary>
+    private DateTime _lastUnlockCheckUtc = DateTime.MinValue;
+
     private void SystemEvents_SessionSwitch(object? sender, Microsoft.Win32.SessionSwitchEventArgs e)
     {
-        if (e.Reason != Microsoft.Win32.SessionSwitchReason.SessionUnlock) return;
-        Log.Write("Session unlocked - scheduling mail check");
+        if (e.Reason is not (Microsoft.Win32.SessionSwitchReason.SessionUnlock or Microsoft.Win32.SessionSwitchReason.ConsoleConnect)) return;
+        // RDP 로 접속하면 ConsoleDisconnect → RemoteConnect → SessionUnlock 순으로 오므로,
+        // 이벤트 시점에 이 세션이 콘솔에 붙어 있지 않으면 원격 로그인으로 보고 무시한다.
+        // RDP 를 쓰다가 PC 앞에서 다시 로그인하면 SessionUnlock 없이 ConsoleConnect 만 올 수 있어 그것도 잠금 해제로 본다.
+        if (!IsConsoleSession())
+        {
+            Log.Write($"Session switch ({e.Reason}) is not on the console (remote desktop) - ignored");
+            return;
+        }
+        Log.Write($"Session unlocked on the console ({e.Reason}) - scheduling mail check");
         // 시스템 이벤트 스레드에서 호출되므로 UI 스레드로 넘김
         if (IsDisposed || !IsHandleCreated) return;
         BeginInvoke(async () =>
         {
+            var now = DateTime.UtcNow;
+            if (now - _lastUnlockCheckUtc < TimeSpan.FromSeconds(30)) return;   // 같은 잠금 해제의 두 번째 이벤트
+            _lastUnlockCheckUtc = now;
             await Task.Delay(UnlockCheckDelay);
             if (IsDisposed) return;
             SetStatus("화면 잠금 해제 - 메일을 확인합니다...");
@@ -394,7 +427,9 @@ public class MainForm : DpiForm
         _previewMenu = new ToolStripMenuItem("미리 보기 창(&P)") { ShortcutKeys = Keys.Alt | Keys.P };
         _previewMenu.Click += (_, _) => TogglePreview();
         var refresh = Item("새로 고침", () => { BuildTree(); RefreshList(true); }, Keys.Control | Keys.F5);
-        view.DropDownItems.AddRange([_previewMenu, refresh]);
+        _darkMenu = Item("다크 테마(&D)", () => BeginInvoke(ToggleDarkTheme));   // 메뉴가 닫힌 뒤에 (창 핸들을 다시 만들므로)
+        _darkMenu.Checked = Theme.IsDark;
+        view.DropDownItems.AddRange([_previewMenu, refresh, new ToolStripSeparator(), _darkMenu]);
 
         // 도움말
         var help = new ToolStripMenuItem("도움말(&H)");
@@ -418,6 +453,24 @@ public class MainForm : DpiForm
         }));
 
         _menu.Items.AddRange([file, msg, view, tools, help]);
+    }
+
+    /// <summary>보기 > 다크 테마: 열려 있는 모든 창에 바로 적용하고 기억</summary>
+    private void ToggleDarkTheme()
+    {
+        _settings.DarkTheme = !Theme.IsDark;
+        Theme.Set(_settings.DarkTheme);
+        _darkMenu.Checked = Theme.IsDark;
+        SaveSettings();
+    }
+
+    /// <summary>핸들을 다시 만들면 초기화되는 크기와, 항목마다 지정해 둔 색을 다시 적용</summary>
+    internal override void ReapplyTheme()
+    {
+        base.ReapplyTheme();
+        ApplyFontMetrics();
+        UpdateFolderCounts();
+        if (_currentFolder != null) RefreshList(true);
     }
 
     private void BuildRibbon()
@@ -854,7 +907,7 @@ public class MainForm : DpiForm
             var text = count > 0 ? $"{name} ({count})" : name;
             SetNodeBold(n, count > 0);   // 읽지 않은 메일이 있으면 굵게
             if (n.Text != text) n.Text = text;
-            n.ForeColor = count > 0 ? Color.FromArgb(0, 90, 170) : _tree.ForeColor;
+            n.ForeColor = count > 0 ? Theme.UnreadFolder : _tree.ForeColor;
         }
         UpdateAccountNodeFonts();
     }
@@ -867,7 +920,7 @@ public class MainForm : DpiForm
             if (root.Tag is not MailAccount a) continue;
             bool bold = !root.IsExpanded && _store.UnreadCount(a.Id, MailFolder.Inbox) > 0;
             SetNodeBold(root, bold);
-            root.ForeColor = bold ? Color.FromArgb(0, 90, 170) : _tree.ForeColor;
+            root.ForeColor = bold ? Theme.UnreadFolder : _tree.ForeColor;
         }
     }
 
@@ -1066,7 +1119,7 @@ public class MainForm : DpiForm
         _dropHighlight = node;
         if (node != null)
         {
-            node.BackColor = Color.FromArgb(204, 228, 247);
+            node.BackColor = Theme.DropTarget;
         }
     }
 
@@ -1238,7 +1291,7 @@ public class MainForm : DpiForm
         _boldFont ??= new Font(_list.Font, FontStyle.Bold);
         var font = it.IsRead ? _list.Font : _boldFont;
         if (!ReferenceEquals(lvi.Font, font)) lvi.Font = font;
-        var fore = it.Folder == MailFolder.JunkEmail ? Color.DimGray : _list.ForeColor;
+        var fore = it.Folder == MailFolder.JunkEmail ? Theme.JunkText : _list.ForeColor;
         if (lvi.ForeColor != fore) lvi.ForeColor = fore;
         var tip = string.IsNullOrEmpty(it.Subject) ? people : people + "\n" + it.Subject;   // 마우스를 올리면 주소 + 제목
         if (lvi.ToolTipText != tip) lvi.ToolTipText = tip;

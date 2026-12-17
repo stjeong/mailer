@@ -7,7 +7,7 @@ public class AboutForm : DpiForm
 {
     private const int IconLogical = 48;
     private readonly PictureBox _icon = new() { SizeMode = PictureBoxSizeMode.Zoom };
-    private readonly LinkLabel _dataLink = new() { AutoSize = true };
+    private readonly LinkLabel _dataLink = Theme.BindLink(new LinkLabel { AutoSize = true });
     private readonly Label _title = new() { AutoSize = true };
 
     private int S(int logical) => LogicalToDeviceUnits(logical);

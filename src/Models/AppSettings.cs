@@ -63,6 +63,8 @@ public class AppSettings
     /// <summary>창 크기 (96 DPI 기준 논리 단위 - 화면 배율이 달라도 같은 크기로 보이도록)</summary>
     public int WindowLogicalWidth { get; set; } = 1280;
     public int WindowLogicalHeight { get; set; } = 820;
+    /// <summary>다크 테마 (보기 > 다크 테마)</summary>
+    public bool DarkTheme { get; set; }
     public bool WindowMaximized { get; set; }
     /// <summary>왼쪽 트리 폭 (논리 단위)</summary>
     public int TreeLogicalWidth { get; set; } = 240;

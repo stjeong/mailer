@@ -55,15 +55,17 @@ public class MailListView : ListView
     // 구획 머리글
     // =====================================================================
 
-    /// <summary>구획 머리글 띠 색 (기본: 연한 회색)</summary>
+    /// <summary>구획 머리글 띠 색 (지정하지 않으면 테마 색)</summary>
     [Description("구획 머리글 배경색")]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public Color GroupHeaderBackColor { get; set; } = Color.FromArgb(0xE6, 0xE6, 0xE6);
+    public Color GroupHeaderBackColor { get => _groupHeaderBack ?? Theme.GroupBack; set => _groupHeaderBack = value; }
+    private Color? _groupHeaderBack;
 
-    /// <summary>구획 머리글 글자색 (기본: 진한 회색)</summary>
+    /// <summary>구획 머리글 글자색 (지정하지 않으면 테마 색)</summary>
     [Description("구획 머리글 글자색")]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public Color GroupHeaderForeColor { get; set; } = Color.FromArgb(0x33, 0x33, 0x33);
+    public Color GroupHeaderForeColor { get => _groupHeaderFore ?? Theme.GroupText; set => _groupHeaderFore = value; }
+    private Color? _groupHeaderFore;
 
     private Font? _groupFont;
     private Font GroupFont => _groupFont is { } f && f.Size == Font.Size && f.FontFamily.Name == Font.FontFamily.Name
@@ -249,6 +251,10 @@ public class MailListView : ListView
     private const int LVN_GETEMPTYMARKUP = -100 - 87;          // LVN_FIRST - 87
     private const int NM_CUSTOMDRAW = -12;
     private const int CDDS_POSTPAINT = 0x00000002;
+    private const int CDDS_ITEMPREPAINT = 0x00010001;
+    private const int CDDS_SUBITEM = 0x00020000;
+    private const int CDRF_NEWFONT = 0x2;
+    private const uint CDIS_SELECTED = 0x1;
     private const int LVCDI_GROUP = 1;
     private const uint EMF_CENTERED = 0x1;
     private const int L_MAX_URL_LENGTH = 2048 + 32 + 4;
@@ -335,5 +341,19 @@ public class MailListView : ListView
             }
         }
         base.WndProc(ref m);
+        if (m.Msg == WM_REFLECT_NOTIFY && Theme.IsDark) DrawDarkSelection(ref m);
+    }
+
+    /// <summary>다크 테마의 기본 선택 줄은 바탕과 거의 구분되지 않음. 선택 상태를 빼고 넘기면 Windows 테마가 파란 선택 줄로 그림</summary>
+    private void DrawDarkSelection(ref Message m)
+    {
+        if (Marshal.PtrToStructure<NMHDR>(m.LParam).code != NM_CUSTOMDRAW) return;
+        var cd = Marshal.PtrToStructure<NMLVCUSTOMDRAW>(m.LParam);
+        if (cd.dwItemType == LVCDI_GROUP || (cd.nmcd.dwDrawStage & ~CDDS_SUBITEM) != CDDS_ITEMPREPAINT) return;
+        int index = (int)cd.nmcd.dwItemSpec;
+        if (index < 0 || index >= Items.Count || !Items[index].Selected) return;
+        cd.nmcd.uItemState &= ~CDIS_SELECTED;
+        Marshal.StructureToPtr(cd, m.LParam, false);
+        m.Result = (int)m.Result | CDRF_NEWFONT;
     }
 }

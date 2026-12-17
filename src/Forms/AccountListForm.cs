@@ -14,7 +14,7 @@ public class AccountListForm : DpiForm
     private readonly Action<MailAccount> _onCreated;
     private readonly Action<MailAccount> _onDeleted;
 
-    private readonly ListView _list = new()
+    private readonly MailListView _list = new()
     {
         Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false,
         MultiSelect = false, GridLines = false
@@ -532,12 +532,12 @@ public class ExportPasswordForm : DpiForm
         else if (_pw1.Text != _pw2.Text)
         {
             _hint.Text = _pw2.Text.Length == 0 ? "확인을 위해 한 번 더 입력하세요." : "두 암호가 일치하지 않습니다.";
-            _hint.ForeColor = _pw2.Text.Length == 0 ? SystemColors.GrayText : Color.Firebrick;
+            _hint.ForeColor = _pw2.Text.Length == 0 ? SystemColors.GrayText : Theme.Error;
         }
         else
         {
             _hint.Text = "✔ 사용할 수 있는 암호입니다.";
-            _hint.ForeColor = Color.Green;
+            _hint.ForeColor = Theme.Success;
         }
         _ok.Enabled = IsValid();
     }
@@ -590,7 +590,7 @@ public class PasswordPromptForm : DpiForm
 
         if (error != null)
         {
-            var err = new Label { Text = error, AutoSize = true, ForeColor = Color.Firebrick, Margin = S(0, 8, 0, 0) };
+            var err = new Label { Text = error, AutoSize = true, ForeColor = Theme.Error, Margin = S(0, 8, 0, 0) };
             root.Controls.Add(err, 1, 3);
         }
 

@@ -9,7 +9,7 @@ public sealed record TransferRow(string Name, string Email, string Protocol, str
 /// </summary>
 public class TransferSelectionForm : DpiForm
 {
-    private readonly ListView _list = new()
+    private readonly MailListView _list = new()
     {
         Dock = DockStyle.Fill, View = View.Details, CheckBoxes = true, FullRowSelect = true,
         HideSelection = false, MultiSelect = false
@@ -75,7 +75,7 @@ public class TransferSelectionForm : DpiForm
             {
                 Checked = checkAll, UseItemStyleForSubItems = false
             };
-            if (r.StatusIsWarning && _hasStatus) item.SubItems[3].ForeColor = Color.FromArgb(176, 96, 0);
+            if (r.StatusIsWarning && _hasStatus) item.SubItems[3].ForeColor = Theme.Warning;
             _list.Items.Add(item);
         }
         t.RowStyles.Add(new RowStyle(SizeType.Percent, 100));

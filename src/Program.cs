@@ -35,6 +35,8 @@ internal static class Program
             if (e.ExceptionObject is Exception ex) Log.Error("unhandled", ex);
         };
 
-        Application.Run(new MainForm());
+        var settings = SettingsService.Load();
+        Theme.Initialize(settings.DarkTheme);   // 첫 창을 만들기 전에
+        Application.Run(new MainForm(settings));
     }
 }

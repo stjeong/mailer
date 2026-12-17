@@ -10,7 +10,9 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <RootNamespace>MailClient</RootNamespace>
     <AssemblyName>MailClient</AssemblyName>
-    <Version>1.0.27</Version>
+    <Version>1.0.28</Version>
+    <!-- Application.SetColorMode (다크 테마) 가 .NET 9 에서 평가용으로 표시돼 있음 -->
+    <NoWarn>$(NoWarn);WFO5001</NoWarn>
     <!-- 실행 파일 아이콘 (탐색기, 바로 가기, 작업 표시줄) -->
     <ApplicationIcon>app.ico</ApplicationIcon>
   </PropertyGroup>

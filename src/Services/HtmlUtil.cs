@@ -103,7 +103,8 @@ public static partial class HtmlUtil
 
         var sb = new StringBuilder();
         sb.Append("<!DOCTYPE html><html><head><meta charset=\"utf-8\">");
-        sb.Append("<style>body{font-family:'Malgun Gothic','Segoe UI',sans-serif;font-size:10pt;margin:8px;}img{max-width:100%;}</style>");
+        // 글자색 지정: 없으면 다크 테마에서 기본 글자색이 흰색으로 계산돼, 본문을 복사할 때 흰 글자색이 따라감
+        sb.Append("<style>html{color:#000}body{font-family:'Malgun Gothic','Segoe UI',sans-serif;font-size:10pt;margin:8px;}img{max-width:100%;}</style>");
         sb.Append("</head><body>");
         sb.Append(body);
         // 메일 자체의 <style> 보다 뒤에 두어 우선 적용

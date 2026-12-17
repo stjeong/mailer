@@ -20,7 +20,7 @@ internal sealed partial class HtmlComposeEditor : UserControl
     /// <summary>처음 커서를 둘 위치. <see cref="SetHtml"/> 의 HTML 에 넣으면 그 자리에 커서를 둠</summary>
     public const string CaretMarker = "<span id=\"mc-caret\"></span>";
 
-    private readonly WebView2 _browser = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.White };
+    private readonly WebView2 _browser = new() { Dock = DockStyle.Fill };
     /// <summary>현재 본문 (cid: 주소, 커서 표시 없음)</summary>
     private string _html = "";
     /// <summary>다음에 불러올 페이지의 본문 (커서 표시 포함)</summary>
@@ -33,6 +33,7 @@ internal sealed partial class HtmlComposeEditor : UserControl
     public HtmlComposeEditor()
     {
         Controls.Add(_browser);
+        Theme.Bind(_browser, Theme.ApplyTo);
         _browser.HandleCreated += (_, _) => _ = InitializeAsync();
     }
 
@@ -138,6 +139,7 @@ internal sealed partial class HtmlComposeEditor : UserControl
         };
         core.WebMessageReceived += Browser_WebMessageReceived;
         core.ContextMenuRequested += (_, e) => WebViewSupport.TrimContextMenu(e.MenuItems, name => !HiddenMenuItems.Contains(name));
+        Theme.ApplyTo(_browser);
         WebViewSupport.RouteShortcuts(_browser, ProcessCmdKey);   // Ctrl+Enter(보내기) 등 창의 단축키
         Navigate();
     }
@@ -192,9 +194,10 @@ internal sealed partial class HtmlComposeEditor : UserControl
         }
     }
 
+    // 글자색을 지정해 두지 않으면 다크 테마에서 기본 글자색이 흰색으로 계산돼, 복사·붙여넣기한 내용에 흰 글자색이 들어감
     private static string BuildPage(string body) =>
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
-        "<style>html{height:100%;font-family:'Malgun Gothic','Segoe UI',sans-serif;font-size:13px}body{margin:8px;" +
+        "<style>html{color:#000;height:100%;font-family:'Malgun Gothic','Segoe UI',sans-serif;font-size:13px}body{margin:8px;" +
         "min-height:calc(100% - 16px);outline:none;word-wrap:break-word}img{max-width:100%}</style>" +
         "<script src=\"" + Origin + "editor.js\" defer></script>" +
         "</head><body contenteditable=\"true\" spellcheck=\"false\">" + body + "</body></html>";

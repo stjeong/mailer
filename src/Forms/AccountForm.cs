@@ -38,10 +38,6 @@ public class AccountForm : DpiForm
     private const int PortWidth = 72;
     private const int SecurityWidth = 150;
 
-    private static readonly Color AccentColor = Color.FromArgb(0, 84, 166);
-    private static readonly Color NoteBack = Color.FromArgb(255, 248, 225);
-    private static readonly Color NoteFore = Color.FromArgb(120, 72, 0);
-
     private readonly MailAccount _account;
 
     private readonly ComboBox _preset = new() { DropDownStyle = ComboBoxStyle.DropDownList };
@@ -149,8 +145,8 @@ public class AccountForm : DpiForm
         _initialLimit.Width = S(90);
 
         _note.Padding = S(8, 6, 8, 6);
-        _note.BackColor = NoteBack;
-        _note.ForeColor = NoteFore;
+        _note.BackColor = Theme.NoteBack;
+        _note.ForeColor = Theme.NoteText;
         _note.MaximumSize = new Size(S(FieldWidth + PortWidth + SecurityWidth + 16), 0);
 
         AddSection("서비스", first: true);
@@ -249,7 +245,7 @@ public class AccountForm : DpiForm
         _table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var header = new Label
         {
-            Text = title, AutoSize = true, Font = new Font(Font.FontFamily, 9.5f, FontStyle.Bold), ForeColor = AccentColor,
+            Text = title, AutoSize = true, Font = new Font(Font.FontFamily, 9.5f, FontStyle.Bold), ForeColor = Theme.SectionTitle,
             Margin = S(0, first ? 6 : 16, 0, 2)
         };
         _table.Controls.Add(header, 0, row);
@@ -259,7 +255,7 @@ public class AccountForm : DpiForm
         _table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var line = new Label
         {
-            AutoSize = false, Height = 1, Dock = DockStyle.Fill, BackColor = Color.FromArgb(200, 214, 230), Margin = S(0, 0, 0, 6)
+            AutoSize = false, Height = 1, Dock = DockStyle.Fill, BackColor = Theme.SectionLine, Margin = S(0, 0, 0, 6)
         };
         _table.Controls.Add(line, 0, row);
         _table.SetColumnSpan(line, 4);
@@ -520,7 +516,7 @@ public class AccountForm : DpiForm
                         && _account.AuthMethod == auth
                         && OAuthClients.TokenClientId(_account) == chosen;
         _oauthStatus.Text = hasToken ? "✔ 로그인됨" : "로그인 필요";
-        _oauthStatus.ForeColor = hasToken ? Color.Green : Color.Firebrick;
+        _oauthStatus.ForeColor = hasToken ? Theme.Success : Theme.Error;
     }
 
     /// <summary>
@@ -577,7 +573,7 @@ public class AccountForm : DpiForm
         if (cancelled)
         {
             _oauthStatus.Text = "로그인 취소됨";
-            _oauthStatus.ForeColor = Color.Firebrick;
+            _oauthStatus.ForeColor = Theme.Error;
             return;
         }
         Activate();

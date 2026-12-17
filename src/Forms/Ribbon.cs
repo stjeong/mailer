@@ -71,11 +71,6 @@ internal static class RibbonDpi
 /// </summary>
 public class RibbonBar : TableLayoutPanel, IDpiAware
 {
-    internal static readonly Color BodyBack = Color.FromArgb(250, 250, 250);
-    internal static readonly Color HeaderBack = Color.FromArgb(240, 240, 240);
-    internal static readonly Color Accent = Color.FromArgb(0, 95, 184);
-    internal static readonly Color Border = Color.FromArgb(218, 218, 218);
-
     private readonly FlowLayoutPanel _headers = new() { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, Margin = Padding.Empty };
     private readonly Panel _host = new() { Dock = DockStyle.Fill, Margin = Padding.Empty };
     private readonly List<RibbonTab> _tabs = [];
@@ -92,12 +87,12 @@ public class RibbonBar : TableLayoutPanel, IDpiAware
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
         ColumnCount = 1;
         Margin = Padding.Empty;
-        BackColor = BodyBack;
+        Theme.Bind(this, r => r.BackColor = Theme.RibbonBody);
         ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         RowStyles.Add(new RowStyle(SizeType.AutoSize));
         RowStyles.Add(new RowStyle(SizeType.Absolute, 10));   // 본문 높이: UpdateBodyHeight 에서 설정
         RowCount = 2;
-        _headers.BackColor = HeaderBack;
+        Theme.Bind(_headers, h => h.BackColor = Theme.RibbonHeader);
         ApplyMetrics();
         Controls.Add(_headers, 0, 0);
         Controls.Add(_host, 0, 1);
@@ -251,7 +246,7 @@ public class RibbonBar : TableLayoutPanel, IDpiAware
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        using var pen = new Pen(Border);
+        using var pen = new Pen(Theme.Border);
         e.Graphics.DrawLine(pen, 0, Height - 1, Width, Height - 1);
     }
 }
@@ -264,9 +259,9 @@ public class RibbonTab
         Header = new RibbonTabHeader { Text = text };
         Panel = new FlowLayoutPanel
         {
-            AutoSize = true, WrapContents = false, Location = Point.Empty, Margin = Padding.Empty,
-            BackColor = RibbonBar.BodyBack
+            AutoSize = true, WrapContents = false, Location = Point.Empty, Margin = Padding.Empty
         };
+        Theme.Bind(Panel, p => p.BackColor = Theme.RibbonBody);
         ApplyMetrics();
     }
 
@@ -319,8 +314,9 @@ public class RibbonGroup : TableLayoutPanel
         _items = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty, Dock = DockStyle.Fill };
         _caption = new Label
         {
-            Text = caption, AutoSize = true, Anchor = AnchorStyles.None, ForeColor = Color.FromArgb(96, 96, 96), UseMnemonic = false
+            Text = caption, AutoSize = true, Anchor = AnchorStyles.None, UseMnemonic = false
         };
+        Theme.Bind(_caption, c => c.ForeColor = Theme.SubtleText);
         Controls.Add(_items, 0, 0);
         Controls.Add(_caption, 0, 1);
         ApplyMetrics();
@@ -371,7 +367,7 @@ public class RibbonGroup : TableLayoutPanel
     {
         base.OnPaint(e);
         int inset = _owner.LogicalToDeviceUnits(6);
-        using var pen = new Pen(RibbonBar.Border);
+        using var pen = new Pen(Theme.Border);
         e.Graphics.DrawLine(pen, Width - 1, inset, Width - 1, Height - inset);
     }
 }
@@ -416,22 +412,22 @@ public class RibbonTabHeader : Control
         var g = e.Graphics;
         if (_selected)
         {
-            using var b = new SolidBrush(RibbonBar.BodyBack);
+            using var b = new SolidBrush(Theme.RibbonBody);
             g.FillRectangle(b, ClientRectangle);
         }
         else if (_hover)
         {
-            using var b = new SolidBrush(Color.FromArgb(229, 229, 229));
+            using var b = new SolidBrush(Theme.TabHover);
             g.FillRectangle(b, ClientRectangle);
         }
-        var color = _selected ? RibbonBar.Accent : ForeColor;
+        var color = _selected ? Theme.Accent : ForeColor;
         TextRenderer.DrawText(g, Text, Font, ClientRectangle, color,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         if (_selected)
         {
             int bar = Math.Max(2, RibbonDpi.Scale(this, 3));
             int inset = RibbonDpi.Scale(this, 10);
-            using var b = new SolidBrush(RibbonBar.Accent);
+            using var b = new SolidBrush(Theme.Accent);
             g.FillRectangle(b, inset, Height - bar, Width - inset * 2, bar);
         }
     }
@@ -590,9 +586,9 @@ public class RibbonButton : Control
         var rect = new Rectangle(0, 0, Width - 1, Height - 1);
 
         Color? back = null, border = null;
-        if (Enabled && (_pressed || (_checked && _hover))) { back = Color.FromArgb(188, 218, 244); border = Color.FromArgb(120, 174, 229); }
-        else if (Enabled && _checked) { back = Color.FromArgb(204, 228, 247); border = Color.FromArgb(153, 201, 239); }
-        else if (Enabled && _hover) { back = Color.FromArgb(229, 241, 251); border = Color.FromArgb(204, 228, 247); }
+        if (Enabled && (_pressed || (_checked && _hover))) { back = Theme.ButtonPressed; border = Theme.ButtonPressedBorder; }
+        else if (Enabled && _checked) { back = Theme.ButtonChecked; border = Theme.ButtonCheckedBorder; }
+        else if (Enabled && _hover) { back = Theme.ButtonHover; border = Theme.ButtonHoverBorder; }
         if (back != null)
         {
             using var path = RoundRect(rect, S(4));
@@ -606,14 +602,14 @@ public class RibbonButton : Control
                 var split = SplitRect;
                 if (_hoverSplit && Enabled)
                 {
-                    using var hb = new SolidBrush(Color.FromArgb(188, 218, 244));
+                    using var hb = new SolidBrush(Theme.ButtonPressed);
                     g.FillRectangle(hb, new Rectangle(split.X + 1, split.Y, split.Width - 2, split.Height - 1));
                 }
                 g.DrawLine(p, split.X + 1, split.Y, split.Right - 2, split.Y);
             }
         }
 
-        var glyphColor = Enabled ? RibbonBar.Accent : SystemColors.GrayText;
+        var glyphColor = Enabled ? Theme.Accent : SystemColors.GrayText;
         var textColor = Enabled ? ForeColor : SystemColors.GrayText;
         var glyphFont = RibbonGlyph.GetFont(GlyphSize);
         const TextFormatFlags flags = TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;

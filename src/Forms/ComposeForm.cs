@@ -139,7 +139,9 @@ public class ComposeForm : DpiForm
         };
         _htmlHint.Margin = S(8, 4, 0, 0);
         bodyFormats.Controls.AddRange([_plainText, _htmlText, _htmlHint]);
-        var bodyPanel = new Panel { Dock = DockStyle.Fill, Padding = S(8, 6, 8, 6), BackColor = SystemColors.Window, BorderStyle = BorderStyle.FixedSingle };
+        var bodyPanel = new Panel { Dock = DockStyle.Fill, Padding = S(8, 6, 8, 6), BorderStyle = BorderStyle.FixedSingle };
+        Theme.Bind(bodyPanel, p => p.BackColor = Theme.WebBack);
+        Theme.Bind(_body, b => b.BackColor = Theme.WebBack);
         bodyPanel.Controls.Add(_body);
         bodyPanel.Controls.Add(_htmlEditor);
         // 머리글과 본문 사이 여백
@@ -147,6 +149,7 @@ public class ComposeForm : DpiForm
         bodyHost.Controls.Add(bodyPanel);
         bodyHost.Controls.Add(bodyFormats);
 
+        Theme.BindStatusStrip(_statusStrip);
         _statusStrip.Items.Add(_status);
 
         Controls.Add(bodyHost);

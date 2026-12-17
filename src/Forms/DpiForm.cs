@@ -308,6 +308,16 @@ public class DpiForm : Form
         Size = preferred;
     }
 
+    /// <summary>테마가 바뀐 뒤: 기본 컨트롤은 핸들을 만들 때 테마를 정하므로 창과 모든 자식의 핸들을 다시 만듦</summary>
+    internal virtual void ReapplyTheme() => RecreateHandle();
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Theme.ApplyTitleBar(this);
+        foreach (var c in Descendants(this)) Theme.StyleNative(c);
+    }
+
     internal static IEnumerable<Control> Descendants(Control c) =>
         c.Controls.Cast<Control>().SelectMany(x => Descendants(x).Prepend(x));
 
