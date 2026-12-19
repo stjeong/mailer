@@ -467,6 +467,7 @@ public class MainForm : DpiForm
     /// DeskInfo 가 정의한 전역 메시지. GetCurrentTheme 을 wParam 에 창 핸들을 넣어 보내면
     /// DeskInfo 가 그 창에 SetCurrentTheme (wParam 1 = 다크, 0 = 밝은 테마) 으로 답하고,
     /// DeskInfo 의 설정이 바뀔 때마다 SetCurrentTheme 을 모든 최상위 창에 브로드캐스트합니다.
+    /// SetCurrentTheme 의 lParam 은 DeskInfo 창 핸들입니다 (DeskInfoRegistration 이 보관).
     /// </summary>
     private static readonly uint WM_USER_GET_CURRENT_THEME = RegisterWindowMessage("sysnet.DeskInfo.GetCurrentTheme");
     private static readonly uint WM_USER_SET_CURRENT_THEME = RegisterWindowMessage("sysnet.DeskInfo.SetCurrentTheme");
@@ -545,7 +546,9 @@ public class MainForm : DpiForm
         if (WM_USER_SET_CURRENT_THEME != 0 && (uint)m.Msg == WM_USER_SET_CURRENT_THEME)
         {
             bool dark = m.WParam != IntPtr.Zero;
+            var deskInfo = m.LParam;   // DeskInfo 창 핸들: 보관해 두고 Programs 목록 등록 (WM_COPYDATA) 에 씀
             m.Result = 1;
+            BeginInvoke(() => DeskInfoRegistration.OnDeskInfoWindow(deskInfo));
             if (_settings.DarkTheme != dark)
             {
                 _settings.DarkTheme = dark;   // "기본" 으로 시작할 때 쓸 값

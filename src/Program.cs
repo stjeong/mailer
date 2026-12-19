@@ -37,14 +37,14 @@ internal static class Program
 
         var settings = SettingsService.Load();
         Theme.Initialize(MainForm.IsDarkFor(settings));   // 첫 창을 만들기 전에
-        DeskInfoRegistration.RegisterInBackground();   // 시작 메뉴에 DeskInfo 가 있으면 --add-program
+        // DeskInfo 등록 (CMD_ADD_PROGRAM) 은 DeskInfo 가 테마 메시지로 창 핸들을 알려 줄 때 MainForm 에서
         try
         {
             Application.Run(new MainForm(settings));
         }
         finally
         {
-            DeskInfoRegistration.Unregister();          // 등록했으면 --del-program
+            DeskInfoRegistration.Unregister();          // 등록했으면 CMD_DEL_PROGRAM
         }
     }
 }
