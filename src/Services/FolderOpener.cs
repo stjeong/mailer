@@ -13,7 +13,7 @@ public static class FolderOpener
     public static void Open(string folder)
     {
         Directory.CreateDirectory(folder);
-        if (FindTinyExplorerShortcut() is { } shortcut)
+        if (FindStartMenuShortcut(TinyExplorerName) is { } shortcut)
         {
             try
             {
@@ -61,8 +61,8 @@ public static class FolderOpener
         return false;
     }
 
-    /// <summary>시작 메뉴(사용자, 모든 사용자)에서 TinyExplorer 바로 가기(.lnk) 찾기</summary>
-    internal static string? FindTinyExplorerShortcut()
+    /// <summary>시작 메뉴(사용자, 모든 사용자)에서 "[name].lnk" 바로 가기 찾기</summary>
+    internal static string? FindStartMenuShortcut(string name)
     {
         foreach (var root in new[]
                  {
@@ -73,21 +73,21 @@ public static class FolderOpener
             if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) continue;
             try
             {
-                var found = Directory.EnumerateFiles(root, TinyExplorerName + ".lnk",
+                var found = Directory.EnumerateFiles(root, name + ".lnk",
                         new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, MatchCasing = MatchCasing.CaseInsensitive })
                     .FirstOrDefault();
                 if (found != null) return found;
             }
             catch (Exception ex)
             {
-                Log.Error("find TinyExplorer shortcut", ex);
+                Log.Error($"find {name} shortcut", ex);
             }
         }
         return null;
     }
 
     /// <summary>PATH 에서 실행 파일 찾기 (PATHEXT 확장자: .exe, .bat, .cmd 등)</summary>
-    private static string? FindOnPath(string name)
+    internal static string? FindOnPath(string name)
     {
         var exts = (Environment.GetEnvironmentVariable("PATHEXT") ?? ".COM;.EXE;.BAT;.CMD")
             .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -109,7 +109,7 @@ public static class FolderOpener
     }
 
     /// <summary>바로 가기(.lnk)의 대상 경로</summary>
-    private static string? ShortcutTarget(string lnk)
+    internal static string? ShortcutTarget(string lnk)
     {
         try
         {

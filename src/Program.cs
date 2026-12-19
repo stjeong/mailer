@@ -37,6 +37,14 @@ internal static class Program
 
         var settings = SettingsService.Load();
         Theme.Initialize(settings.DarkTheme);   // 첫 창을 만들기 전에
-        Application.Run(new MainForm(settings));
+        DeskInfoRegistration.RegisterInBackground();   // 시작 메뉴에 DeskInfo 가 있으면 --add-program
+        try
+        {
+            Application.Run(new MainForm(settings));
+        }
+        finally
+        {
+            DeskInfoRegistration.Unregister();          // 등록했으면 --del-program
+        }
     }
 }
