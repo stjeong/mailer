@@ -72,7 +72,7 @@ public class MainForm : DpiForm
     private readonly ContextMenuStrip _draftsMenu = new();
     private RibbonButton _previewButton = null!;
     private ToolStripMenuItem _previewMenu = null!;
-    private ToolStripMenuItem _darkMenu = null!;
+    private ToolStripMenuItem _themeLightMenu = null!, _themeDarkMenu = null!, _themeDefaultMenu = null!;
     private const string CheckButtonText = "보내기/받기";
 
     private readonly System.Windows.Forms.Timer _serverSyncTimer = new() { Interval = 1500 };
@@ -427,9 +427,15 @@ public class MainForm : DpiForm
         _previewMenu = new ToolStripMenuItem("미리 보기 창(&P)") { ShortcutKeys = Keys.Alt | Keys.P };
         _previewMenu.Click += (_, _) => TogglePreview();
         var refresh = Item("새로 고침", () => { BuildTree(); RefreshList(true); }, Keys.Control | Keys.F5);
-        _darkMenu = Item("다크 테마(&D)", () => BeginInvoke(ToggleDarkTheme));   // 메뉴가 닫힌 뒤에 (창 핸들을 다시 만들므로)
-        _darkMenu.Checked = Theme.IsDark;
-        view.DropDownItems.AddRange([_previewMenu, refresh, new ToolStripSeparator(), _darkMenu]);
+        // 테마: 메뉴가 닫힌 뒤에 적용 (창 핸들을 다시 만들므로)
+        var themeMenu = new ToolStripMenuItem("테마(&T)");
+        _themeLightMenu = Item("Light(&L)", () => BeginInvoke(() => SetThemeMode(ThemeMode.Light)));
+        _themeDarkMenu = Item("Dark(&D)", () => BeginInvoke(() => SetThemeMode(ThemeMode.Dark)));
+        _themeDefaultMenu = Item("기본(&S)", () => BeginInvoke(() => SetThemeMode(ThemeMode.Default)));
+        _themeDefaultMenu.ToolTipText = "DeskInfo 의 다크 테마 설정을 따릅니다.";
+        themeMenu.DropDownItems.AddRange([_themeLightMenu, _themeDarkMenu, _themeDefaultMenu]);
+        UpdateThemeMenu();
+        view.DropDownItems.AddRange([_previewMenu, refresh, new ToolStripSeparator(), themeMenu]);
 
         // 도움말
         var help = new ToolStripMenuItem("도움말(&H)");
@@ -455,14 +461,118 @@ public class MainForm : DpiForm
         _menu.Items.AddRange([file, msg, view, tools, help]);
     }
 
-    /// <summary>보기 > 다크 테마: 열려 있는 모든 창에 바로 적용하고 기억</summary>
-    private void ToggleDarkTheme()
+    // ---------- 테마 (보기 > 테마, DeskInfo 와 맞추기) ----------
+
+    /// <summary>
+    /// DeskInfo 가 정의한 전역 메시지. GetCurrentTheme 을 wParam 에 창 핸들을 넣어 보내면
+    /// DeskInfo 가 그 창에 SetCurrentTheme (wParam 1 = 다크, 0 = 밝은 테마) 으로 답하고,
+    /// DeskInfo 의 설정이 바뀔 때마다 SetCurrentTheme 을 모든 최상위 창에 브로드캐스트합니다.
+    /// </summary>
+    private static readonly uint WM_USER_GET_CURRENT_THEME = RegisterWindowMessage("sysnet.DeskInfo.GetCurrentTheme");
+    private static readonly uint WM_USER_SET_CURRENT_THEME = RegisterWindowMessage("sysnet.DeskInfo.SetCurrentTheme");
+    private static readonly IntPtr HWND_BROADCAST = new(0xFFFF);
+    private const uint MSGFLT_ALLOW = 1;
+
+    private bool _askedDeskInfoTheme;   // 처음 창을 만들 때 한 번만 묻기
+    private System.Windows.Forms.Timer? _themePendingTimer;   // 모달 창이 열려 있어 미룬 적용을 다시 시도
+
+    /// <summary>설정으로 정해지는 다크 테마 여부 ("기본" 은 DeskInfo 가 마지막으로 알려 준 값)</summary>
+    internal static bool IsDarkFor(AppSettings settings) => settings.ThemeMode switch
     {
-        _settings.DarkTheme = !Theme.IsDark;
-        Theme.Set(_settings.DarkTheme);
-        _darkMenu.Checked = Theme.IsDark;
+        ThemeMode.Light => false,
+        ThemeMode.Dark => true,
+        _ => settings.DarkTheme
+    };
+
+    /// <summary>보기 > 테마: 열려 있는 모든 창에 바로 적용하고 기억</summary>
+    private void SetThemeMode(ThemeMode mode)
+    {
+        _settings.ThemeMode = mode;
+        UpdateThemeMenu();
         SaveSettings();
+        ApplyThemeSetting();
     }
+
+    private void UpdateThemeMenu()
+    {
+        var mode = _settings.ThemeMode ?? ThemeMode.Default;
+        _themeLightMenu.Checked = mode == ThemeMode.Light;
+        _themeDarkMenu.Checked = mode == ThemeMode.Dark;
+        _themeDefaultMenu.Checked = mode == ThemeMode.Default;
+    }
+
+    /// <summary>
+    /// 설정에 맞게 테마를 적용. 모달 창(대화 상자, 메시지 상자)이 열려 있는 동안에는 창 핸들을
+    /// 다시 만들 수 없으므로 미뤘다가, 모달 창이 닫히면 (0.5초마다 확인) 적용합니다.
+    /// </summary>
+    private void ApplyThemeSetting()
+    {
+        if (IsDisposed) return;
+        if (IsModalOpen())
+        {
+            if (_themePendingTimer == null)
+            {
+                _themePendingTimer = new System.Windows.Forms.Timer { Interval = 500 };
+                _themePendingTimer.Tick += (_, _) => { if (!IsModalOpen()) ApplyThemeSetting(); };
+                _themePendingTimer.Start();
+            }
+            return;
+        }
+        _themePendingTimer?.Dispose();
+        _themePendingTimer = null;
+        Theme.Set(IsDarkFor(_settings));
+    }
+
+    /// <summary>주 창이 모달 창 때문에 비활성이거나, 모달 대화 상자가 열려 있는지</summary>
+    private bool IsModalOpen() =>
+        IsHandleCreated && (!IsWindowEnabled(Handle) || Application.OpenForms.Cast<Form>().Any(f => f.Modal));
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        // 관리자 권한으로 실행돼도 DeskInfo 의 답을 받도록 (핸들을 다시 만들 때마다)
+        if (WM_USER_SET_CURRENT_THEME != 0)
+            ChangeWindowMessageFilterEx(Handle, WM_USER_SET_CURRENT_THEME, MSGFLT_ALLOW, IntPtr.Zero);
+        if (!_askedDeskInfoTheme && WM_USER_GET_CURRENT_THEME != 0)
+        {
+            _askedDeskInfoTheme = true;
+            PostMessage(HWND_BROADCAST, WM_USER_GET_CURRENT_THEME, Handle, IntPtr.Zero);
+        }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (WM_USER_SET_CURRENT_THEME != 0 && (uint)m.Msg == WM_USER_SET_CURRENT_THEME)
+        {
+            bool dark = m.WParam != IntPtr.Zero;
+            m.Result = 1;
+            if (_settings.DarkTheme != dark)
+            {
+                _settings.DarkTheme = dark;   // "기본" 으로 시작할 때 쓸 값
+                SaveSettings();
+            }
+            // "기본" 일 때만 따름. 창 핸들을 다시 만들므로 이 메시지 처리가 끝난 뒤에
+            if ((_settings.ThemeMode ?? ThemeMode.Default) == ThemeMode.Default && dark != Theme.IsDark)
+                BeginInvoke(ApplyThemeSetting);
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern uint RegisterWindowMessage(string name);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool IsWindowEnabled(IntPtr hwnd);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool ChangeWindowMessageFilterEx(IntPtr hwnd, uint msg, uint action, IntPtr changeFilterStruct);
 
     /// <summary>핸들을 다시 만들면 초기화되는 크기와, 항목마다 지정해 둔 색을 다시 적용</summary>
     internal override void ReapplyTheme()

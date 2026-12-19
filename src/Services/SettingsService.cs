@@ -26,6 +26,8 @@ public static class SettingsService
                     if (settings.CheckIntervalMinutes < 1) settings.CheckIntervalMinutes = 5;
                     settings.Junk ??= new JunkSettings();
                     settings.Accounts ??= [];
+                    // 이전 버전 (보기 > 다크 테마): 다크를 골랐으면 Dark, 아니면 기본 (DeskInfo 를 따름)
+                    settings.ThemeMode ??= settings.DarkTheme ? ThemeMode.Dark : ThemeMode.Default;
                     // 이전 버전 계정: 앱 기본값과 같은 클라이언트 ID 는 비워 기본값을 따르게 하고, 토큰의 클라이언트를 기록
                     if (OAuthClients.Normalize(settings.Accounts)) Save(settings);
                     return settings;
@@ -36,7 +38,7 @@ public static class SettingsService
         {
             Log.Error("settings load", ex);
         }
-        return new AppSettings();
+        return new AppSettings { ThemeMode = ThemeMode.Default };   // 처음 실행: "기본" (DeskInfo 를 따름)
     }
 
     public static void Save(AppSettings settings)

@@ -63,7 +63,13 @@ public class AppSettings
     /// <summary>창 크기 (96 DPI 기준 논리 단위 - 화면 배율이 달라도 같은 크기로 보이도록)</summary>
     public int WindowLogicalWidth { get; set; } = 1280;
     public int WindowLogicalHeight { get; set; } = 820;
-    /// <summary>다크 테마 (보기 > 다크 테마)</summary>
+    /// <summary>보기 > 테마. null 은 이전 버전 설정 (불러올 때 DarkTheme 으로 정함)</summary>
+    public ThemeMode? ThemeMode { get; set; }
+    /// <summary>
+    /// "기본" 테마일 때 쓸 값: DeskInfo 가 마지막으로 알려 준 다크 테마 여부.
+    /// 시작할 때 DeskInfo 의 답을 받기 전까지, 또는 DeskInfo 가 없을 때 이 값을 씁니다.
+    /// (이전 버전에서는 보기 > 다크 테마 선택)
+    /// </summary>
     public bool DarkTheme { get; set; }
     public bool WindowMaximized { get; set; }
     /// <summary>왼쪽 트리 폭 (논리 단위)</summary>
@@ -75,4 +81,13 @@ public class AppSettings
     /// <summary>트리에서 접어 둔 노드: 계정 ID, 보관함은 "archive:" + 하위 폴더 ID (최상위는 "archive:").
     /// 새 노드는 펼친 상태로 시작하도록 접은 쪽을 기억</summary>
     public List<string> CollapsedAccounts { get; set; } = [];
+}
+
+/// <summary>보기 > 테마</summary>
+public enum ThemeMode
+{
+    /// <summary>"기본": DeskInfo 의 다크 테마 설정을 따름</summary>
+    Default,
+    Light,
+    Dark
 }
