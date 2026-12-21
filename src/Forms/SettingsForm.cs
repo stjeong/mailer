@@ -57,9 +57,26 @@ public class SettingsForm : DpiForm
     private readonly Button _senderImport = new() { Text = "지금 추가(&I)", AutoSize = true };
     private readonly Button _senderDelete = new() { Text = "삭제(&R)", AutoSize = true };
     private readonly Label _senderCount = new() { AutoSize = true, ForeColor = SystemColors.GrayText };
-    private List<KnownSender> _senders = [];
-    /// <summary>[확인]을 누르면 삭제할 주소</summary>
-    private readonly HashSet<string> _deletedSenders = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Button _senderEdit = new() { Text = "편집(&E)...", AutoSize = true };
+    /// <summary>예외 이메일 주소: 추천하지 않고, 메일을 읽어도 보낸 사람 목록에 넣지 않음</summary>
+    private readonly MailListView _excludedList = new()
+    {
+        Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = true, Margin = Padding.Empty,
+        AccessibleName = "예외 이메일 주소"
+    };
+    private readonly Button _senderExclude = new() { Text = "∨", AccessibleName = "예외 이메일 주소로 보내기" };
+    private readonly Button _senderInclude = new() { Text = "∧", AccessibleName = "보낸 사람으로 되돌리기" };
+    private readonly Label _excludedCount = new() { AutoSize = true, ForeColor = SystemColors.GrayText };
+    /// <summary>[확인] 전까지 편집하는 보낸 사람·예외 이메일 주소</summary>
+    private readonly List<SenderEntry> _senders = [];
+
+    /// <summary>저장된 보낸 사람(Saved)과 [확인]을 누르면 저장할 내용(Current)</summary>
+    private sealed class SenderEntry(KnownSender saved)
+    {
+        public KnownSender Saved = saved;
+        public KnownSender Current = saved;
+        public bool Deleted;
+    }
 
     private int S(int logical) => LogicalToDeviceUnits(logical);
     private Padding S(int l, int t, int r, int b) => new(S(l), S(t), S(r), S(b));
@@ -79,8 +96,8 @@ public class SettingsForm : DpiForm
         MaximizeBox = MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(S(660), S(560));
-        MinimumSize = new Size(S(560), S(460));
+        ClientSize = new Size(S(660), S(640));
+        MinimumSize = new Size(S(620), S(640));
 
         var tabs = new ThemedTabControl { Dock = DockStyle.Fill, Padding = new Point(S(12), S(4)) };
         tabs.TabPages.Add(BuildGeneralTab());
@@ -125,7 +142,7 @@ public class SettingsForm : DpiForm
         {
             ApplyRunAtStartup();
             _settings.Rules = _rules.Select(Clone).ToList();
-            if (_store != null && _deletedSenders.Count > 0) _store.DeleteKnownSenders(_deletedSenders);
+            SaveSenders();
             _settings.CheckIntervalMinutes = (int)_interval.Value;
             _settings.CheckOnStartup = _checkOnStartup.Checked;
             _settings.ShowNotification = _notify.Checked;
@@ -409,7 +426,8 @@ public class SettingsForm : DpiForm
         {
             AutoSize = true, Dock = DockStyle.Fill, Margin = S(0, 0, 0, 8),
             Text = "받은 편지함에서 읽은 메일의 보낸 사람입니다. 메일 쓰기에서 받는 사람을 입력할 때 추천합니다.\n" +
-                   "no-reply 주소는 저장하지 않습니다. 삭제해도 그 사람의 메일을 다시 읽으면 다시 저장됩니다."
+                   "no-reply 주소는 저장하지 않습니다. 삭제해도 그 사람의 메일을 다시 읽으면 다시 저장됩니다.\n" +
+                   "예외 이메일 주소로 옮긴 주소는 추천하지 않으며, 메일을 읽어도 보낸 사람에 추가하지 않습니다."
         }, span: 2);
         _senderFilter.Margin = S(0, 0, 0, 6);
         AddAutoRow(t, _senderFilter);
@@ -418,7 +436,7 @@ public class SettingsForm : DpiForm
         _senderList.Columns.Add("주소", S(220));
         _senderList.Columns.Add("읽은 수", S(64), HorizontalAlignment.Right);
         _senderList.Columns.Add("마지막으로 읽음", S(120));
-        foreach (var b in new[] { _senderImport, _senderDelete })
+        foreach (var b in new[] { _senderImport, _senderEdit, _senderDelete })
         {
             b.MinimumSize = new Size(S(100), S(30));
             b.Margin = S(10, 0, 0, 8);
@@ -429,27 +447,55 @@ public class SettingsForm : DpiForm
             FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Margin = Padding.Empty, Padding = Padding.Empty
         };
-        buttons.Controls.AddRange([_senderImport, _senderDelete]);
+        buttons.Controls.AddRange([_senderImport, _senderEdit, _senderDelete]);
         int row = t.RowCount++;
-        t.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        t.RowStyles.Add(new RowStyle(SizeType.Percent, 60));
         t.Controls.Add(_senderList, 0, row);
         t.Controls.Add(buttons, 1, row);
         _senderCount.Margin = S(0, 6, 0, 0);
         AddAutoRow(t, _senderCount, span: 2);
+
+        // ---- 두 목록 사이: ∨ 예외로 보내기 / ∧ 되돌리기 ----
+        var arrowTip = new ToolTip();
+        arrowTip.SetToolTip(_senderExclude, "선택한 보낸 사람을 예외 이메일 주소로 보냅니다.");
+        arrowTip.SetToolTip(_senderInclude, "선택한 예외 이메일 주소를 보낸 사람으로 되돌립니다.");
+        var arrows = new FlowLayoutPanel
+        {
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Anchor = AnchorStyles.None, Margin = S(0, 2, 0, 2)
+        };
+        foreach (var b in new[] { _senderExclude, _senderInclude })
+        {
+            b.Size = new Size(S(48), S(28));
+            b.Margin = S(4, 0, 4, 0);
+        }
+        arrows.Controls.AddRange([_senderExclude, _senderInclude]);
+        AddAutoRow(t, arrows);
+        AddAutoRow(t, new Label { Text = "예외 이메일 주소", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Margin = S(0, 0, 0, 4) });
+
+        _excludedList.Columns.Add("이름", S(130));
+        _excludedList.Columns.Add("주소", S(220));
+        row = t.RowCount++;
+        t.RowStyles.Add(new RowStyle(SizeType.Percent, 40));
+        t.Controls.Add(_excludedList, 0, row);
+        _excludedCount.Margin = S(0, 6, 0, 0);
+        AddAutoRow(t, _excludedCount, span: 2);
+
+        _excludedList.Resize += (_, _) => FitFillColumn(_excludedList, 1);
+        _excludedList.SelectedIndexChanged += (_, _) => UpdateSenderState();
+        _excludedList.KeyDown += (_, e) => SelectAllOnCtrlA(_excludedList, e);
+        _senderExclude.Click += (_, _) => MoveSenders(_senderList, _excludedList, excluded: true);
+        _senderInclude.Click += (_, _) => MoveSenders(_excludedList, _senderList, excluded: false);
 
         _senderList.Resize += (_, _) => FitFillColumn(_senderList, 1);
         _senderList.SelectedIndexChanged += (_, _) => UpdateSenderState();
         _senderList.KeyDown += (_, e) =>
         {
             if (e.KeyCode == Keys.Delete) { DeleteSenders(); e.Handled = true; }
-            else if (e.Control && e.KeyCode == Keys.A)
-            {
-                _senderList.BeginUpdate();
-                foreach (ListViewItem i in _senderList.Items) i.Selected = true;
-                _senderList.EndUpdate();
-                e.Handled = e.SuppressKeyPress = true;
-            }
+            else if (e.KeyCode == Keys.Enter) { EditSender(); e.Handled = true; }
+            else SelectAllOnCtrlA(_senderList, e);
         };
+        _senderList.DoubleClick += (_, _) => EditSender();
+        _senderEdit.Click += (_, _) => EditSender();
         _senderDelete.Click += (_, _) => DeleteSenders();
         _senderImport.Click += (_, _) => ImportSenders(store);
         _senderFilter.TextChanged += (_, _) => ReloadSenders();
@@ -464,7 +510,7 @@ public class SettingsForm : DpiForm
             }
         };
 
-        try { _senders = store.GetKnownSenders(); }
+        try { MergeSenders(store.GetKnownSenders()); }
         catch (Exception ex) { Log.Error("known senders", ex); }
         ReloadSenders();
 
@@ -480,7 +526,7 @@ public class SettingsForm : DpiForm
         {
             Cursor = Cursors.WaitCursor;
             result = store.ImportSendersFromReadInbox(_settings.Accounts.Select(a => a.Id).ToList());
-            _senders = store.GetKnownSenders();
+            MergeSenders(store.GetKnownSenders());
         }
         catch (Exception ex)
         {
@@ -497,51 +543,142 @@ public class SettingsForm : DpiForm
 
         string message;
         if (result.Added == 0 && result.Existing == 0)
-            message = "추가할 보낸 사람이 없습니다.\n받은 편지함에 읽은 메일이 없거나 모두 no-reply 주소입니다.";
+            message = "추가할 보낸 사람이 없습니다.\n받은 편지함에 읽은 메일이 없거나 모두 no-reply 주소이거나 예외 이메일 주소입니다.";
         else
         {
             message = result.Added > 0 ? $"보낸 사람 {result.Added}명을 새로 추가했습니다." : "새로 추가할 보낸 사람이 없습니다.";
             if (result.Existing > 0) message += $"\n이미 저장돼 있던 {result.Existing}명은 중복으로 추가하지 않았습니다.";
-            int pending = _deletedSenders.Count;
+            int pending = _senders.Count(x => x.Deleted);
             if (pending > 0) message += $"\n\n삭제 예정인 {pending}명은 목록에 다시 표시하지 않으며, [확인]을 누르면 삭제됩니다.";
         }
         MessageBox.Show(this, message, "보낸 사람", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
-    private void ReloadSenders()
+    /// <summary>저장소에서 읽은 목록을 반영. 아직 저장하지 않은 편집·이동·삭제는 유지</summary>
+    private void MergeSenders(List<KnownSender> saved)
+    {
+        var old = _senders.ToDictionary(x => x.Saved.Address, StringComparer.OrdinalIgnoreCase);
+        var edited = _senders.Where(x => !x.Deleted).Select(x => x.Current.Address).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _senders.Clear();
+        foreach (var s in saved)
+        {
+            if (old.Remove(s.Address, out var entry))
+            {
+                entry.Current = entry.Current == entry.Saved ? s : entry.Current with { ReadCount = s.ReadCount, LastRead = s.LastRead };
+                entry.Saved = s;
+                _senders.Add(entry);
+            }
+            else if (!edited.Contains(s.Address)) _senders.Add(new SenderEntry(s));   // 편집해 둔 주소와 같으면 저장할 때 합쳐짐
+        }
+    }
+
+    /// <summary>[확인]: 삭제·편집·예외 이동을 저장 (실패해도 다른 설정은 저장)</summary>
+    private void SaveSenders()
+    {
+        var deleted = _senders.Where(x => x.Deleted).Select(x => x.Saved.Address).ToList();
+        var changed = _senders.Where(x => !x.Deleted && x.Current != x.Saved).Select(x => (x.Saved.Address, x.Current)).ToList();
+        if (_store == null || deleted.Count + changed.Count == 0) return;
+        try { _store.UpdateKnownSenders(deleted, changed); }
+        catch (Exception ex)
+        {
+            Log.Error("save known senders", ex);
+            MessageBox.Show(this, "보낸 사람 변경을 저장하지 못했습니다.\n" + ex.Message, "보낸 사람", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    /// <param name="select">다시 읽은 뒤 선택할 항목 (어느 목록이든)</param>
+    private void ReloadSenders(IReadOnlyCollection<SenderEntry>? select = null)
     {
         var q = _senderFilter.Text.Trim();
-        var shown = _senders.Where(x => !_deletedSenders.Contains(x.Address) &&
-            (q.Length == 0 || x.Address.Contains(q, StringComparison.OrdinalIgnoreCase) || x.Name.Contains(q, StringComparison.OrdinalIgnoreCase)));
-        _senderList.BeginUpdate();
-        try
+        Fill(_senderList, _senders.Where(x => !x.Deleted && !x.Current.Excluded && (q.Length == 0
+            || x.Current.Address.Contains(q, StringComparison.OrdinalIgnoreCase) || x.Current.Name.Contains(q, StringComparison.OrdinalIgnoreCase))));
+        Fill(_excludedList, _senders.Where(x => !x.Deleted && x.Current.Excluded));
+        UpdateSenderState();
+
+        void Fill(ListView list, IEnumerable<SenderEntry> entries)
         {
-            _senderList.Items.Clear();
-            foreach (var x in shown)
+            list.BeginUpdate();
+            try
             {
-                var last = x.LastRead == default ? "" : x.LastRead.LocalDateTime.ToString("yyyy-MM-dd HH:mm");
-                _senderList.Items.Add(new ListViewItem([x.Name, x.Address, x.ReadCount.ToString(), last]) { Tag = x });
+                list.Items.Clear();
+                foreach (var x in entries)
+                {
+                    var c = x.Current;
+                    var last = c.LastRead == default ? "" : c.LastRead.LocalDateTime.ToString("yyyy-MM-dd HH:mm");
+                    string[] cells = list == _senderList ? [c.Name, c.Address, c.ReadCount.ToString(), last] : [c.Name, c.Address];
+                    var item = list.Items.Add(new ListViewItem(cells) { Tag = x });
+                    if (select?.Contains(x) == true) item.Selected = true;
+                }
+            }
+            finally { list.EndUpdate(); }
+            if (list.SelectedItems.Count > 0)
+            {
+                list.SelectedItems[0].Focused = true;
+                list.SelectedItems[0].EnsureVisible();
             }
         }
-        finally { _senderList.EndUpdate(); }
-        UpdateSenderState();
     }
 
     private void UpdateSenderState()
     {
-        int total = _senders.Count - _deletedSenders.Count;
+        int total = _senders.Count(x => !x.Deleted && !x.Current.Excluded);
+        int deleted = _senders.Count(x => x.Deleted);
         var text = _senderList.Items.Count == total ? $"{total}명" : $"{total}명 중 {_senderList.Items.Count}명 표시";
-        if (_deletedSenders.Count > 0) text += $"  ·  삭제 예정 {_deletedSenders.Count}명 ([확인]을 누르면 삭제)";
-        _senderCount.Text = total == 0 && _deletedSenders.Count == 0 ? "저장된 보낸 사람이 없습니다." : text;
-        _senderDelete.Enabled = _senderList.SelectedItems.Count > 0;
+        if (deleted > 0) text += $"  ·  삭제 예정 {deleted}명 ([확인]을 누르면 삭제)";
+        _senderCount.Text = total == 0 && deleted == 0 ? "저장된 보낸 사람이 없습니다." : text;
+        _excludedCount.Text = _excludedList.Items.Count == 0 ? "예외 이메일 주소가 없습니다." : $"{_excludedList.Items.Count}개";
+        _senderEdit.Enabled = _senderList.SelectedItems.Count == 1;
+        _senderDelete.Enabled = _senderExclude.Enabled = _senderList.SelectedItems.Count > 0;
+        _senderInclude.Enabled = _excludedList.SelectedItems.Count > 0;
+    }
+
+    private static List<SenderEntry> SelectedSenders(ListView list) =>
+        list.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<SenderEntry>().ToList();
+
+    private static void SelectAllOnCtrlA(ListView list, KeyEventArgs e)
+    {
+        if (!e.Control || e.KeyCode != Keys.A) return;
+        list.BeginUpdate();
+        foreach (ListViewItem i in list.Items) i.Selected = true;
+        list.EndUpdate();
+        e.Handled = e.SuppressKeyPress = true;
+    }
+
+    /// <summary>선택한 주소를 보낸 사람 ↔ 예외 이메일 주소로 옮기고 옮긴 목록에서 선택</summary>
+    private void MoveSenders(ListView from, ListView to, bool excluded)
+    {
+        var selected = SelectedSenders(from);
+        if (selected.Count == 0) return;
+        foreach (var x in selected) x.Current = x.Current with { Excluded = excluded };
+        ReloadSenders(selected);
+        to.Focus();
+    }
+
+    private void EditSender()
+    {
+        if (SelectedSenders(_senderList) is not [var entry]) return;
+        var current = entry.Current;
+        using var dlg = new SenderEditForm(current.Name, current.Address, address =>
+            _senders.FirstOrDefault(x => x != entry && !x.Deleted && x.Current.Address.Equals(address, StringComparison.OrdinalIgnoreCase)) is { } same
+                ? same.Current.Excluded ? "예외 이메일 주소에 이미 있는 주소입니다." : "보낸 사람 목록에 이미 있는 주소입니다."
+                : null);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        entry.Current = current with
+        {
+            Name = dlg.SenderName, Address = dlg.Address,
+            // 고친 이름은 메일을 읽어도 유지. 이름을 비우면 다시 메일의 이름을 따름
+            NameEdited = dlg.SenderName.Length > 0 && (current.NameEdited || dlg.SenderName != current.Name)
+        };
+        ReloadSenders([entry]);
+        _senderList.Focus();
     }
 
     private void DeleteSenders()
     {
-        var selected = _senderList.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<KnownSender>().ToList();
+        var selected = SelectedSenders(_senderList);
         if (selected.Count == 0) return;
         int first = _senderList.SelectedIndices[0];
-        foreach (var x in selected) _deletedSenders.Add(x.Address);
+        foreach (var x in selected) x.Deleted = true;
         ReloadSenders();
         if (_senderList.Items.Count > 0)
         {
@@ -564,6 +701,7 @@ public class SettingsForm : DpiForm
         base.OnDpiRescaled(oldDpi, newDpi);
         FitFillColumn(_ruleList, 1, force: true);
         FitFillColumn(_senderList, 1, force: true);
+        FitFillColumn(_excludedList, 1, force: true);
     }
 
     /// <summary>목록의 fill 번째 열이 나머지 폭을 채우도록</summary>

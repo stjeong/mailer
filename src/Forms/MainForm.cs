@@ -979,7 +979,7 @@ public class MainForm : DpiForm
             var item = new ToolStripMenuItem(subject.Replace("&", "&&"))
             {
                 ShortcutKeyDisplayString = d.Date.LocalDateTime.ToString("MM-dd HH:mm"),
-                ToolTipText = string.IsNullOrWhiteSpace(d.To) ? null : "받는 사람: " + d.To
+                ToolTipText = string.IsNullOrWhiteSpace(d.Recipients) ? null : (string.IsNullOrWhiteSpace(d.To) ? "참조: " : "받는 사람: ") + d.Recipients
             };
             var draft = d;
             item.Click += (_, _) => OpenDraft(draft);
@@ -1272,11 +1272,11 @@ public class MainForm : DpiForm
         if (q.Length > 0)
             items = items.Where(i => i.Subject.Contains(q, StringComparison.OrdinalIgnoreCase)
                                      || i.From.Contains(q, StringComparison.OrdinalIgnoreCase)
-                                     || i.To.Contains(q, StringComparison.OrdinalIgnoreCase));
+                                     || i.Recipients.Contains(q, StringComparison.OrdinalIgnoreCase));
 
         Func<MailItem, IComparable> key = _sortColumn switch
         {
-            0 => i => DisplayNames(_currentFolder?.Folder.ShowsRecipients() == true ? i.To : i.From).ToLowerInvariant(),
+            0 => i => DisplayNames(_currentFolder?.Folder.ShowsRecipients() == true ? i.Recipients : i.From).ToLowerInvariant(),
             1 => i => i.Subject.ToLowerInvariant(),
             3 => i => i.Size,
             4 => i => i.HasAttachments,
@@ -1403,7 +1403,7 @@ public class MainForm : DpiForm
         lvi.Tag = it;
         var group = _list.ShowGroups && _dateGroups != null ? _dateGroups[DateGroupIndex(it)] : null;
         if (!ReferenceEquals(lvi.Group, group)) lvi.Group = group;
-        var people = it.Folder.ShowsRecipients() ? it.To : it.From;
+        var people = it.Folder.ShowsRecipients() ? it.Recipients : it.From;
         // 값이 바뀐 것만 설정: 같은 값이라도 설정하면 그 행을 다시 그리므로, 읽음 처리 한 번에 목록 전체가 다시 그려짐(깜빡임)
         SetText(0, DisplayNames(people));   // 이름만 (주소는 도움말·미리 보기 머리글에서 확인)
         SetText(1, string.IsNullOrEmpty(it.Subject) ? "(제목 없음)" : it.Subject);

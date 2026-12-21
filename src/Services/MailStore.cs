@@ -28,7 +28,10 @@ public sealed record ServerOp(long Seq, string AccountId, string MessageRef, Ser
 public enum ServerOpKind { MarkRead, MarkUnread, Move, Delete }
 
 /// <summary>받은 편지함에서 읽은 메일의 보낸 사람 (받는 사람 추천용)</summary>
-public sealed record KnownSender(string Address, string Name, int ReadCount, DateTimeOffset LastRead);
+/// <param name="Excluded">예외 이메일 주소: 추천하지 않고, 메일을 읽어도 보낸 사람 목록에 넣지 않음</param>
+/// <param name="NameEdited">사용자가 이름을 고침: 메일을 읽어도 이름을 바꾸지 않음</param>
+public sealed record KnownSender(string Address, string Name, int ReadCount, DateTimeOffset LastRead,
+    bool Excluded = false, bool NameEdited = false);
 
 /// <summary>
 /// SQLite 기반 로컬 메일 저장소 (%AppData%\MailClient\mail.db).
@@ -42,7 +45,7 @@ public sealed record KnownSender(string Address, string Name, int ReadCount, Dat
 /// </summary>
 public sealed class MailStore : IDisposable
 {
-    private const int SchemaVersion = 5;
+    private const int SchemaVersion = 7;
 
     private readonly object _gate = new();
     private readonly SqliteConnection _db;
@@ -208,17 +211,48 @@ public sealed class MailStore : IDisposable
         EnsureColumn("sync_state", "sent_uid_validity", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn("sync_state", "sent_last_uid", "INTEGER NOT NULL DEFAULT 0");
 
+        // v6: 참조 (목록에서 받는 사람이 비었을 때 대신 표시)
+        InTransaction(() =>
+        {
+            if (EnsureColumn("messages", "cc", "TEXT NOT NULL DEFAULT ''")) FillMissingCc();
+        });
+
+        // v7: 예외 이메일 주소, 사용자가 고친 이름
+        EnsureColumn("known_senders", "excluded", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn("known_senders", "name_edited", "INTEGER NOT NULL DEFAULT 0");
+
         if (Scalar<long>("SELECT COUNT(*) FROM schema_info") == 0)
             Exec("INSERT INTO schema_info (version) VALUES ($v)", ("$v", SchemaVersion));
         else
             Exec("UPDATE schema_info SET version = $v WHERE version < $v", ("$v", SchemaVersion));
     }
 
-    private void EnsureColumn(string table, string column, string definition)
+    /// <summary>이전 버전에서 저장한 메일의 참조를 원본에서 채움. 목록에 필요한, 받는 사람이 빈 메일만 읽음</summary>
+    private void FillMissingCc()
+    {
+        var ids = new List<string>();
+        using (var cmd = Cmd("SELECT id FROM messages WHERE recipients = ''"))
+        using (var r = cmd.ExecuteReader())
+            while (r.Read()) ids.Add(r.GetString(0));
+        foreach (var id in ids)
+        {
+            try
+            {
+                using var ms = new MemoryStream(Scalar<byte[]>("SELECT raw FROM messages WHERE id = $id", ("$id", id)));
+                var cc = FormatAddresses(MimeMessage.Load(ms).Cc);
+                if (cc.Length > 0) Exec("UPDATE messages SET cc = $cc WHERE id = $id", ("$cc", cc), ("$id", id));
+            }
+            catch (FormatException) { /* 읽을 수 없는 원본은 비워 둠 */ }
+        }
+    }
+
+    /// <returns>열을 새로 추가했으면 true</returns>
+    private bool EnsureColumn(string table, string column, string definition)
     {
         using var cmd = Cmd($"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = $c", ("$c", column));
-        if (Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) == 0)
-            Exec($"ALTER TABLE {table} ADD COLUMN {column} {definition}");
+        if (Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) != 0) return false;
+        Exec($"ALTER TABLE {table} ADD COLUMN {column} {definition}");
+        return true;
     }
 
     // =====================================================================
@@ -255,7 +289,7 @@ public sealed class MailStore : IDisposable
 
     private const string ItemColumns =
         "id, account_id, folder, original_folder, message_id, subject, sender, sender_address, recipients, " +
-        "date, size, is_read, has_attachments, is_junk, server_id";
+        "date, size, is_read, has_attachments, is_junk, server_id, cc";
 
     private static MailItem ReadItem(SqliteDataReader r) => new()
     {
@@ -273,7 +307,8 @@ public sealed class MailStore : IDisposable
         IsRead = r.GetInt64(11) != 0,
         HasAttachments = r.GetInt64(12) != 0,
         IsJunkByFilter = r.GetInt64(13) != 0,
-        ServerId = r.GetString(14)
+        ServerId = r.GetString(14),
+        Cc = r.GetString(15)
     };
 
     private List<MailItem> QueryItems(string where, params (string, object?)[] args)
@@ -368,6 +403,7 @@ public sealed class MailStore : IDisposable
             From = FormatAddresses(message.From),
             FromAddress = message.From.Mailboxes.FirstOrDefault()?.Address ?? "",
             To = FormatAddresses(message.To),
+            Cc = FormatAddresses(message.Cc),
             Date = message.Date == DateTimeOffset.MinValue ? DateTimeOffset.Now : message.Date,
             Size = raw.Length,
             IsRead = isRead,
@@ -390,13 +426,13 @@ public sealed class MailStore : IDisposable
         Exec($"""
             INSERT {(orIgnore ? "OR IGNORE " : "")}INTO messages
                 ({ItemColumns}, body_text, raw)
-            VALUES ($id, $a, $f, $of, $mid, $subj, $from, $fromAddr, $to, $date, $size, $read, $att, $junk, $srv, $body, $raw)
+            VALUES ($id, $a, $f, $of, $mid, $subj, $from, $fromAddr, $to, $date, $size, $read, $att, $junk, $srv, $cc, $body, $raw)
             """,
             ("$id", it.Id), ("$a", it.AccountId), ("$f", (int)it.Folder), ("$of", (int?)it.OriginalFolder),
             ("$mid", it.MessageId), ("$subj", it.Subject), ("$from", it.From), ("$fromAddr", it.FromAddress),
             ("$to", it.To), ("$date", it.Date.ToString("o", CultureInfo.InvariantCulture)), ("$size", it.Size),
             ("$read", it.IsRead ? 1 : 0), ("$att", it.HasAttachments ? 1 : 0), ("$junk", it.IsJunkByFilter ? 1 : 0),
-            ("$srv", it.ServerId), ("$body", bodyText), ("$raw", raw));
+            ("$srv", it.ServerId), ("$cc", it.Cc), ("$body", bodyText), ("$raw", raw));
     }
 
     private static string SafePlainText(MimeMessage message)
@@ -641,6 +677,7 @@ public sealed class MailStore : IDisposable
             From = FormatAddresses(message.From),
             FromAddress = message.From.Mailboxes.FirstOrDefault()?.Address ?? "",
             To = FormatAddresses(message.To),
+            Cc = FormatAddresses(message.Cc),
             Date = DateTimeOffset.Now,
             Size = raw.Length,
             IsRead = true,
@@ -684,7 +721,7 @@ public sealed class MailStore : IDisposable
             {
                 var it = ReadItem(r);
                 uint.TryParse(it.ServerId.AsSpan(5), NumberStyles.None, CultureInfo.InvariantCulture, out var uid);
-                all.Add((it, uid, (uint)r.GetInt64(15)));
+                all.Add((it, uid, (uint)r.GetInt64(16)));
             }
             // 날짜는 시간대가 섞인 문자열이라 SQL 대신 여기서 정렬·비교
             return all.OrderByDescending(x => x.Item1.Date)
@@ -727,7 +764,7 @@ public sealed class MailStore : IDisposable
         return compact.Contains("noreply") || compact.Contains("donotreply");
     }
 
-    /// <summary>받은 편지함에서 읽은 메일의 보낸 사람을 기록 (no-reply 주소 제외)</summary>
+    /// <summary>받은 편지함에서 읽은 메일의 보낸 사람을 기록 (no-reply 주소와 예외 이메일 주소 제외)</summary>
     private void RememberSenders(IEnumerable<MailItem> items)
     {
         var now = DateTimeOffset.Now.ToString("o", CultureInfo.InvariantCulture);
@@ -743,7 +780,8 @@ public sealed class MailStore : IDisposable
                     ON CONFLICT(address) DO UPDATE SET
                         read_count = read_count + 1,
                         last_read  = $t,
-                        name       = CASE WHEN $n <> '' THEN $n ELSE name END
+                        name       = CASE WHEN $n <> '' AND name_edited = 0 THEN $n ELSE name END
+                    WHERE excluded = 0
                     """, ("$a", address), ("$n", name), ("$t", now));
             }
         }
@@ -759,7 +797,7 @@ public sealed class MailStore : IDisposable
             : "";
 
     /// <summary>
-    /// 지정한 계정들의 받은 편지함에서 이미 읽은 메일의 보낸 사람을 한 번에 추가합니다 (no-reply 제외).
+    /// 지정한 계정들의 받은 편지함에서 이미 읽은 메일의 보낸 사람을 한 번에 추가합니다 (no-reply 와 예외 이메일 주소 제외).
     /// 새 주소는 읽은 메일 수와 가장 최근 메일 날짜로 추가하고, 이미 있는 주소는 횟수·날짜 중 큰 값을 남기고
     /// 이름이 비어 있으면 채웁니다 (같은 메일을 두 번 세지 않도록 더하지 않음).
     /// </summary>
@@ -791,9 +829,13 @@ public sealed class MailStore : IDisposable
             }
 
             var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            using (var cmd = Cmd("SELECT address FROM known_senders"))
+            using (var cmd = Cmd("SELECT address, excluded FROM known_senders"))
             using (var r = cmd.ExecuteReader())
-                while (r.Read()) existing.Add(r.GetString(0));
+                while (r.Read())
+                {
+                    if (r.GetInt64(1) != 0) found.Remove(r.GetString(0));
+                    else existing.Add(r.GetString(0));
+                }
 
             int added = 0, already = 0;
             using var tx = _db.BeginTransaction();
@@ -814,37 +856,59 @@ public sealed class MailStore : IDisposable
         }
     }
 
-    /// <summary>저장된 보낸 사람 전체 (설정 창 목록용, 최근에 읽은 순)</summary>
+    /// <summary>저장된 보낸 사람 전체, 예외 이메일 주소 포함 (설정 창 목록용, 최근에 읽은 순)</summary>
     public List<KnownSender> GetKnownSenders()
     {
         lock (_gate)
         {
-            using var cmd = Cmd("SELECT address, name, read_count, last_read FROM known_senders ORDER BY last_read DESC");
+            using var cmd = Cmd("SELECT address, name, read_count, last_read, excluded, name_edited FROM known_senders ORDER BY last_read DESC");
             using var r = cmd.ExecuteReader();
             var list = new List<KnownSender>();
             while (r.Read())
             {
                 DateTimeOffset.TryParse(r.GetString(3), CultureInfo.InvariantCulture, DateTimeStyles.None, out var last);
-                list.Add(new KnownSender(r.GetString(0), r.GetString(1), r.GetInt32(2), last));
+                list.Add(new KnownSender(r.GetString(0), r.GetString(1), r.GetInt32(2), last, r.GetInt64(4) != 0, r.GetInt64(5) != 0));
             }
             return list;
         }
     }
 
-    /// <summary>저장된 보낸 사람 삭제 (다시 그 사람의 메일을 읽으면 다시 저장됨)</summary>
-    public int DeleteKnownSenders(IEnumerable<string> addresses)
+    /// <summary>
+    /// 설정 창에서 바꾼 보낸 사람을 저장. 삭제한 사람은 그 사람의 메일을 다시 읽으면 다시 저장됩니다.
+    /// </summary>
+    /// <param name="changed">(저장돼 있던 주소, 바꾼 내용)</param>
+    public void UpdateKnownSenders(IReadOnlyCollection<string> deleted, IReadOnlyCollection<(string Original, KnownSender Sender)> changed)
     {
         lock (_gate)
         {
-            int n = 0;
-            using var tx = _db.BeginTransaction();
-            foreach (var a in addresses) n += Exec("DELETE FROM known_senders WHERE address = $a", ("$a", a));
-            tx.Commit();
-            return n;
+            InTransaction(() =>
+            {
+                // 설정 창이 열려 있는 동안 늘어난 읽은 수·날짜를 잃지 않도록 지우기 전에 다시 읽음
+                var rows = changed.Select(c =>
+                {
+                    using var cmd = Cmd("SELECT read_count, last_read FROM known_senders WHERE address = $a", ("$a", c.Original));
+                    using var r = cmd.ExecuteReader();
+                    return r.Read()
+                        ? (c.Sender, Count: r.GetInt32(0), Last: r.GetString(1))
+                        : (c.Sender, Count: c.Sender.ReadCount, Last: c.Sender.LastRead.ToString("o", CultureInfo.InvariantCulture));
+                }).ToList();
+                // 주소를 서로 바꾼 경우에도 겹치지 않도록 모두 지운 뒤 넣음
+                foreach (var a in deleted.Concat(changed.Select(c => c.Original)))
+                    Exec("DELETE FROM known_senders WHERE address = $a", ("$a", a));
+                foreach (var (s, count, last) in rows)
+                    Exec("""
+                        INSERT INTO known_senders (address, name, read_count, last_read, excluded, name_edited) VALUES ($a, $n, $c, $t, $x, $e)
+                        ON CONFLICT(address) DO UPDATE SET
+                            name = $n, excluded = $x, name_edited = $e,
+                            read_count = MAX(read_count, $c),
+                            last_read  = MAX(last_read, $t)
+                        """, ("$a", s.Address), ("$n", s.Name), ("$c", count), ("$t", last),
+                        ("$x", s.Excluded ? 1 : 0), ("$e", s.NameEdited ? 1 : 0));
+            });
         }
     }
 
-    /// <summary>주소나 이름에 text 가 들어 있는 보낸 사람 (자주·최근에 읽은 순)</summary>
+    /// <summary>주소나 이름에 text 가 들어 있는 보낸 사람 (자주·최근에 읽은 순, 예외 이메일 주소 제외)</summary>
     public List<(string Address, string Name)> SearchKnownSenders(string text, int limit)
     {
         var escaped = text.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
@@ -852,7 +916,7 @@ public sealed class MailStore : IDisposable
         {
             using var cmd = Cmd("""
                 SELECT address, name FROM known_senders
-                WHERE address LIKE $p ESCAPE '\' OR name LIKE $p ESCAPE '\'
+                WHERE excluded = 0 AND (address LIKE $p ESCAPE '\' OR name LIKE $p ESCAPE '\')
                 ORDER BY read_count DESC, last_read DESC
                 LIMIT $n
                 """, ("$p", "%" + escaped + "%"), ("$n", limit));
@@ -1139,7 +1203,9 @@ public sealed class MailStore : IDisposable
                             try
                             {
                                 using var ms = new MemoryStream(raw);
-                                body = SafePlainText(MimeMessage.Load(ms));
+                                var message = MimeMessage.Load(ms);
+                                it.Cc = FormatAddresses(message.Cc);
+                                body = SafePlainText(message);
                             }
                             catch { /* 본문 파싱 실패해도 원본은 보관 */ }
                             it.AccountId = accountId;

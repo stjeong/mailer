@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace MailClient.Models;
 
 /// <summary>로컬 저장소(SQLite messages 테이블)에 보관되는 메일 1건의 메타데이터. 원본은 raw 열에 저장</summary>
@@ -12,6 +14,12 @@ public class MailItem
     public string From { get; set; } = "";
     public string FromAddress { get; set; } = "";
     public string To { get; set; } = "";
+    public string Cc { get; set; } = "";
+
+    /// <summary>목록에 보여 줄 수신인: 받는 사람, 비었으면 참조</summary>
+    [JsonIgnore]
+    public string Recipients => string.IsNullOrWhiteSpace(To) ? Cc : To;
+
     public DateTimeOffset Date { get; set; }
     public long Size { get; set; }
     public bool IsRead { get; set; }
