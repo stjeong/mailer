@@ -20,7 +20,7 @@ public sealed record ServerSyncResult(int Done, int Failed, string? Error);
 /// <item>영구 삭제는 서버 휴지통으로 옮긴 뒤 휴지통에서 지웁니다 (Gmail 은 INBOX 에서 지우면 '보관'만 되므로).</item>
 /// <item>서버에서 이미 없어진 메일은 완료로 처리합니다. 같은 요청이 <see cref="MaxAttempts"/> 번 실패하면 포기하고 기록합니다.</item>
 /// </list>
-/// 서버 → 로컬 방향(다른 기기에서 읽거나 지운 것)은 반영하지 않습니다.
+/// 서버 → 로컬 방향(다른 기기에서 읽거나 지운 것)은 반영하지 않습니다. 보낸 편지함 받기·올리기는 MailService.SentSync.cs
 /// </summary>
 public partial class MailService
 {

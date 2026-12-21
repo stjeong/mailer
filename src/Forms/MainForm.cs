@@ -77,6 +77,9 @@ public class MainForm : DpiForm
 
     private readonly System.Windows.Forms.Timer _serverSyncTimer = new() { Interval = 1500 };
     private readonly HashSet<string> _serverSyncPending = [];
+    /// <summary>메일을 보낸 뒤 서버의 보낸 편지함을 확인 (서버가 스스로 저장할 시간을 준 다음)</summary>
+    private readonly System.Windows.Forms.Timer _sentSyncTimer = new() { Interval = (int)MailService.SentUploadDelay.TotalMilliseconds + 1500 };
+    private readonly HashSet<string> _sentSyncPending = [];
 
     public MainForm() : this(SettingsService.Load()) { }
 
@@ -121,6 +124,12 @@ public class MainForm : DpiForm
             _serverSyncTimer.Stop();
             _serverSyncRun = SyncServerChangesAsync();
             await _serverSyncRun;
+        };
+        _sentSyncTimer.Tick += async (_, _) =>
+        {
+            _sentSyncTimer.Stop();
+            _sentSyncRun = SyncSentFoldersAsync();
+            await _sentSyncRun;
         };
         _checkTimer.Tick += async (_, _) => await CheckAllAsync();
         _previewTimer.Tick += (_, _) => { _previewTimer.Stop(); ShowPreview(); };
@@ -2014,6 +2023,7 @@ public class MainForm : DpiForm
     // =====================================================================
 
     private Task? _serverSyncRun;
+    private Task? _sentSyncRun;
 
     /// <summary>시작 시 설정의 저장소를 열고, 실패하면 이번 실행은 기본 위치를 사용 (설정 값은 유지해 다음에 다시 시도)</summary>
     private MailStore OpenInitialStore()
@@ -2040,6 +2050,7 @@ public class MainForm : DpiForm
         // 이동·삭제·읽음 표시를 IMAP 서버에도 반영 (계정 옵션). 잠시 모아서 한 번에 보냄
         store.ServerSyncEnabled = id => _settings.Accounts.FirstOrDefault(a => a.Id == id) is { Protocol: IncomingProtocol.Imap, SyncChangesToServer: true };
         store.ServerOpsQueued += Store_ServerOpsQueued;
+        store.SentUploadQueued += Store_SentUploadQueued;
         store.ArchiveChanged += Store_ArchiveChanged;
     }
 
@@ -2047,6 +2058,7 @@ public class MainForm : DpiForm
     {
         store.Changed -= Store_Changed;
         store.ServerOpsQueued -= Store_ServerOpsQueued;
+        store.SentUploadQueued -= Store_SentUploadQueued;
         store.ArchiveChanged -= Store_ArchiveChanged;
         store.ServerSyncEnabled = null;
     }
@@ -2061,6 +2073,12 @@ public class MainForm : DpiForm
     private void Store_ServerOpsQueued(string accountId)
     {
         void Queue() { _serverSyncPending.Add(accountId); _serverSyncTimer.Stop(); _serverSyncTimer.Start(); }
+        if (InvokeRequired) BeginInvoke(Queue); else Queue();
+    }
+
+    private void Store_SentUploadQueued(string accountId)
+    {
+        void Queue() { _sentSyncPending.Add(accountId); _sentSyncTimer.Stop(); _sentSyncTimer.Start(); }
         if (InvokeRequired) BeginInvoke(Queue); else Queue();
     }
 
@@ -2145,11 +2163,13 @@ public class MainForm : DpiForm
         _checkTimer.Stop();
         _serverSyncTimer.Stop();
         _serverSyncPending.Clear();   // 대기열은 저장소 파일에 남아 있어 나중에 처리됨
+        _sentSyncTimer.Stop();
+        _sentSyncPending.Clear();
         _checkCts?.Cancel();
         for (int i = 0; _checking && i < 300; i++) await Task.Delay(100);
         if (_checking) throw new TimeoutException("진행 중인 메일 확인이 끝나지 않았습니다. 잠시 후 다시 시도하세요.");
-        if (_serverSyncRun is { IsCompleted: false } run)
-            await run.WaitAsync(TimeSpan.FromSeconds(30));
+        foreach (var run in new[] { _serverSyncRun, _sentSyncRun })
+            if (run is { IsCompleted: false }) await run.WaitAsync(TimeSpan.FromSeconds(30));
     }
 
     /// <summary>"도구 > 설정" 값 반영 (설정 창 확인, 또는 가져오기)</summary>
@@ -2212,7 +2232,7 @@ public class MainForm : DpiForm
         UpdateNextCheckLabel();
         UpdateCommandStates();
 
-        int totalNew = 0, totalJunk = 0, totalRemoved = 0, totalRuleSaved = 0;
+        int totalNew = 0, totalJunk = 0, totalRemoved = 0, totalRuleSaved = 0, totalSent = 0;
         var newItems = new List<MailItem>();
         var errors = new List<string>();
         try
@@ -2229,6 +2249,8 @@ public class MainForm : DpiForm
                     if (r.SyncError != null) errors.Add($"[{account}] 서버 반영: {r.SyncError}");
                     totalRemoved += r.RemovedCount;
                     totalRuleSaved += r.RuleSavedCount;
+                    totalSent += r.SentCount;
+                    if (r.SentError != null) errors.Add($"[{account}] 보낸 편지함: {r.SentError}");
                     if (r.RuleError != null) errors.Add($"[{account}] 규칙(.eml 저장): {r.RuleError}");
                 }
                 catch (OperationCanceledException)
@@ -2256,6 +2278,7 @@ public class MainForm : DpiForm
         ApplyCheckInterval();
 
         var msg = $"메일 확인 완료 ({DateTime.Now:HH:mm}) - 새 메일 {totalNew}개" + (totalJunk > 0 ? $", 정크 {totalJunk}개" : "")
+                  + (totalSent > 0 ? $", 보낸 편지함에서 {totalSent}개" : "")
                   + (totalRemoved > 0 ? $", 서버에서 삭제된 메일 {totalRemoved}개를 Deleted Items로 이동" : "")
                   + (totalRuleSaved > 0 ? $", 규칙에 따라 {totalRuleSaved}개를 .eml 로 저장" : "");
         if (errors.Count > 0) msg += "  |  오류: " + string.Join(" / ", errors);
@@ -2333,6 +2356,27 @@ public class MainForm : DpiForm
                 Log.Error($"server sync {account.EmailAddress}", ex);
                 if (!IsDisposed) SetStatus($"[{account}] 서버에 변경을 반영하지 못했습니다 (다음 메일 확인 때 다시 시도): {ex.Message}");
             }
+        }
+    }
+
+    /// <summary>방금 보낸 메일이 서버의 보낸 편지함에 있는지 확인하고 없으면 저장 (실패하면 다음 메일 확인 때 다시 시도)</summary>
+    private async Task SyncSentFoldersAsync()
+    {
+        var ids = _sentSyncPending.ToList();
+        _sentSyncPending.Clear();
+        foreach (var id in ids)
+        {
+            var account = _settings.Accounts.FirstOrDefault(a => a.Id == id);
+            if (account == null) continue;
+            string? error;
+            try { error = (await _mail.SyncSentAsync(account, CancellationToken.None)).Error; }
+            catch (Exception ex)
+            {
+                Log.Error($"sent sync {account.EmailAddress}", ex);
+                error = ex.Message;
+            }
+            if (error != null && !IsDisposed)
+                SetStatus($"[{account}] 보낸 메일을 서버의 보낸 편지함에 저장하지 못했습니다 (다음 메일 확인 때 다시 시도): {error}");
         }
     }
 

@@ -20,9 +20,9 @@ public class ComposeForm : DpiForm
     private readonly ComposeDraft _draft;
 
     private readonly ComboBox _from = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
-    private readonly TextBox _to = new() { Dock = DockStyle.Fill };
-    private readonly TextBox _cc = new() { Dock = DockStyle.Fill };
-    private readonly TextBox _bcc = new() { Dock = DockStyle.Fill };
+    private readonly RecipientTextBox _to = new() { Dock = DockStyle.Fill };
+    private readonly RecipientTextBox _cc = new() { Dock = DockStyle.Fill };
+    private readonly RecipientTextBox _bcc = new() { Dock = DockStyle.Fill };
     /// <summary>"참조:" 오른쪽의 펼침 단추: 숨은 참조 칸 보이기/숨기기</summary>
     private readonly Button _bccToggle = new()
     {
@@ -553,7 +553,7 @@ public class ComposeForm : DpiForm
         {
             await _mail.SendAsync(account, message, CancellationToken.None);
             _saveSettings(); // OAuth 토큰 갱신 반영
-            _store.Add(account.Id, message, MailFolder.SentItems, "", isRead: true);
+            _store.AddSent(account.Id, message, checkServer: account.Protocol == IncomingProtocol.Imap);
             DeleteDraft();   // 보냈으므로 Draft 에서 지움
             _dirty = false;
             sent = true;

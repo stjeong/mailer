@@ -11,6 +11,10 @@ public class SyncState
 {
     public uint ImapUidValidity { get; set; }
     public uint ImapLastUid { get; set; }
+    /// <summary>IMAP 서버의 보낸 편지함 (전체 이름, UIDVALIDITY, 마지막으로 확인한 UID)</summary>
+    public string SentFolder { get; set; } = "";
+    public uint SentUidValidity { get; set; }
+    public uint SentLastUid { get; set; }
     public bool Pop3Initialized { get; set; }
     public HashSet<string> Pop3SeenUids { get; set; } = [];
 }
@@ -38,7 +42,7 @@ public sealed record KnownSender(string Address, string Name, int ReadCount, Dat
 /// </summary>
 public sealed class MailStore : IDisposable
 {
-    private const int SchemaVersion = 4;
+    private const int SchemaVersion = 5;
 
     private readonly object _gate = new();
     private readonly SqliteConnection _db;
@@ -50,6 +54,9 @@ public sealed class MailStore : IDisposable
 
     /// <summary>서버에 반영할 변경이 대기열에 추가됐을 때 (계정 ID)</summary>
     public event Action<string>? ServerOpsQueued;
+
+    /// <summary>보낸 메일을 서버의 보낸 편지함에서 확인해야 할 때 (계정 ID)</summary>
+    public event Action<string>? SentUploadQueued;
 
     /// <summary>계정의 변경을 IMAP 서버에도 반영할지 (계정 ID → 사용 여부). null 이면 반영 안 함</summary>
     public Func<string, bool>? ServerSyncEnabled { get; set; }
@@ -193,6 +200,13 @@ public sealed class MailStore : IDisposable
                 last_read  TEXT    NOT NULL
             );
             """);
+
+        // v5: 서버의 보낸 편지함. sent_upload = 보낸 시각(Unix 초), 서버에 있는지 아직 확인하지 않은 메일만 0 이 아님
+        EnsureColumn("messages", "sent_upload", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn("messages", "sent_upload_attempts", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn("sync_state", "sent_folder", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn("sync_state", "sent_uid_validity", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn("sync_state", "sent_last_uid", "INTEGER NOT NULL DEFAULT 0");
 
         if (Scalar<long>("SELECT COUNT(*) FROM schema_info") == 0)
             Exec("INSERT INTO schema_info (version) VALUES ($v)", ("$v", SchemaVersion));
@@ -577,7 +591,7 @@ public sealed class MailStore : IDisposable
                 foreach (var it in other)
                     Exec("""
                         UPDATE messages SET account_id = $acc, folder = $t, original_folder = NULL,
-                               server_id = '', server_folder = '', server_uid_validity = 0
+                               server_id = '', server_folder = '', server_uid_validity = 0, sent_upload = 0
                          WHERE id = $id
                         """, ("$acc", accountId), ("$t", (int)target), ("$id", it.Id));
             });
@@ -944,6 +958,95 @@ public sealed class MailStore : IDisposable
     }
 
     // =====================================================================
+    // 보낸 메일 (서버의 보낸 편지함과 맞추기)
+    // =====================================================================
+
+    /// <summary>방금 보낸 메일을 Sent Items 에 저장</summary>
+    /// <param name="checkServer">true (IMAP): 서버의 보낸 편지함에 있는지 확인하고 없으면 올리도록 표시</param>
+    public void AddSent(string accountId, MimeMessage message, bool checkServer)
+    {
+        lock (_gate)
+        {
+            // 저장하기 전에 서버가 저장한 사본을 메일 확인이 먼저 받았을 수 있음
+            if (FindSentCopy(accountId, [message.MessageId ?? ""], message.Subject ?? "", message.Date, FormatAddresses(message.To), "") != null) return;
+            var item = Add(accountId, message, MailFolder.SentItems, "", isRead: true, notify: false);
+            if (checkServer)
+                Exec("UPDATE messages SET sent_upload = $t WHERE id = $id", ("$t", DateTimeOffset.UtcNow.ToUnixTimeSeconds()), ("$id", item.Id));
+        }
+        Changed?.Invoke(accountId);
+        if (checkServer) SentUploadQueued?.Invoke(accountId);
+    }
+
+    /// <summary>
+    /// 서버의 보낸 편지함에 있는 메일이 로컬에도 있으면 true. 아직 서버 위치를 모르는 로컬 메일이면 위치를 기록합니다.
+    /// </summary>
+    public bool LinkSentCopy(string accountId, IReadOnlyList<string> messageIds, string subject, DateTimeOffset? date, string to,
+        string serverFolder, uint uid, uint uidValidity)
+    {
+        lock (_gate)
+        {
+            if (FindSentCopy(accountId, messageIds, subject, date, to, serverFolder) is not { } found) return false;
+            if (found.ServerId.Length == 0 || found.ServerFolder == serverFolder)
+            {
+                UpdateServerLocation(found.Id, serverFolder, uid, uidValidity);
+                ClearSentUpload(found.Id);
+            }
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// 보낸 메일의 로컬 사본 찾기 (Sent Items 와, 거기서 지우거나 보관함으로 옮긴 것). 자신에게 보내 받은 편지함으로 받은 사본은 제외.
+    /// Message-ID 로 찾고, 보내면서 ID 를 바꾸는 서버를 위해 제목·받는 사람·날짜(초)가 모두 같은 것도 찾습니다. 호출자가 lock 을 잡은 상태
+    /// </summary>
+    private (string Id, string ServerId, string ServerFolder)? FindSentCopy(string accountId, IReadOnlyList<string> messageIds,
+        string subject, DateTimeOffset? date, string to, string serverFolder)
+    {
+        const string columns = "SELECT id, server_id, server_folder, date FROM messages WHERE account_id = $a AND folder <> $drafts " +
+            "AND (folder = $sent OR original_folder = $sent OR server_id = '' OR ($sf <> '' AND server_folder = $sf)) ";
+        (string, object?)[] common = [("$a", accountId), ("$drafts", (int)MailFolder.Drafts), ("$sent", (int)MailFolder.SentItems), ("$sf", serverFolder)];
+
+        foreach (var id in messageIds.Where(i => i.Length > 0))
+        {
+            using var cmd = Cmd(columns + "AND message_id = $m LIMIT 1", [.. common, ("$m", id)]);
+            using var r = cmd.ExecuteReader();
+            if (r.Read()) return (r.GetString(0), r.GetString(1), r.GetString(2));
+        }
+        if (date is not { } d) return null;
+        using (var cmd = Cmd(columns + "AND subject = $s AND recipients = $to", [.. common, ("$s", subject), ("$to", to)]))
+        using (var r = cmd.ExecuteReader())
+        {
+            while (r.Read())
+                if (DateTimeOffset.Parse(r.GetString(3), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).ToUnixTimeSeconds() == d.ToUnixTimeSeconds())
+                    return (r.GetString(0), r.GetString(1), r.GetString(2));
+        }
+        return null;
+    }
+
+    /// <summary>서버의 보낸 편지함에 있는지 확인하지 못한 메일 (지정한 시각 이전에 보낸 것)</summary>
+    public List<MailItem> GetPendingSentUploads(string accountId, DateTimeOffset sentBefore)
+    {
+        lock (_gate)
+            return QueryItems("account_id = $a AND folder = $f AND sent_upload > 0 AND sent_upload <= $t ORDER BY sent_upload",
+                ("$a", accountId), ("$f", (int)MailFolder.SentItems), ("$t", sentBefore.ToUnixTimeSeconds()));
+    }
+
+    public void ClearSentUpload(string id)
+    {
+        lock (_gate) Exec("UPDATE messages SET sent_upload = 0 WHERE id = $id", ("$id", id));
+    }
+
+    /// <summary>올리기 실패를 기록. <paramref name="maxAttempts"/> 번 실패하면 더 시도하지 않음 (그때 true)</summary>
+    public bool FailSentUpload(string id, int maxAttempts)
+    {
+        lock (_gate)
+        {
+            Exec("UPDATE messages SET sent_upload_attempts = sent_upload_attempts + 1 WHERE id = $id", ("$id", id));
+            return Exec("UPDATE messages SET sent_upload = 0 WHERE id = $id AND sent_upload_attempts >= $m", ("$id", id), ("$m", maxAttempts)) > 0;
+        }
+    }
+
+    // =====================================================================
     // 동기화 상태
     // =====================================================================
 
@@ -954,7 +1057,7 @@ public sealed class MailStore : IDisposable
         {
             if (_sync.TryGetValue(accountId, out var s)) return s;
             s = new SyncState();
-            using (var cmd = Cmd("SELECT imap_uid_validity, imap_last_uid, pop3_initialized, pop3_seen_uids FROM sync_state WHERE account_id = $a",
+            using (var cmd = Cmd("SELECT imap_uid_validity, imap_last_uid, pop3_initialized, pop3_seen_uids, sent_folder, sent_uid_validity, sent_last_uid FROM sync_state WHERE account_id = $a",
                        ("$a", accountId)))
             using (var r = cmd.ExecuteReader())
             {
@@ -964,6 +1067,9 @@ public sealed class MailStore : IDisposable
                     s.ImapLastUid = (uint)r.GetInt64(1);
                     s.Pop3Initialized = r.GetInt64(2) != 0;
                     s.Pop3SeenUids = JsonSerializer.Deserialize<HashSet<string>>(r.GetString(3)) ?? [];
+                    s.SentFolder = r.GetString(4);
+                    s.SentUidValidity = (uint)r.GetInt64(5);
+                    s.SentLastUid = (uint)r.GetInt64(6);
                 }
             }
             _sync[accountId] = s;
@@ -979,16 +1085,21 @@ public sealed class MailStore : IDisposable
 
     private void WriteSyncState(string accountId, SyncState s) =>
         Exec("""
-            INSERT INTO sync_state (account_id, imap_uid_validity, imap_last_uid, pop3_initialized, pop3_seen_uids)
-            VALUES ($a, $v, $u, $p, $seen)
+            INSERT INTO sync_state (account_id, imap_uid_validity, imap_last_uid, pop3_initialized, pop3_seen_uids,
+                                    sent_folder, sent_uid_validity, sent_last_uid)
+            VALUES ($a, $v, $u, $p, $seen, $sf, $sv, $su)
             ON CONFLICT (account_id) DO UPDATE SET
                 imap_uid_validity = excluded.imap_uid_validity,
                 imap_last_uid     = excluded.imap_last_uid,
                 pop3_initialized  = excluded.pop3_initialized,
-                pop3_seen_uids    = excluded.pop3_seen_uids
+                pop3_seen_uids    = excluded.pop3_seen_uids,
+                sent_folder       = excluded.sent_folder,
+                sent_uid_validity = excluded.sent_uid_validity,
+                sent_last_uid     = excluded.sent_last_uid
             """,
             ("$a", accountId), ("$v", (long)s.ImapUidValidity), ("$u", (long)s.ImapLastUid),
-            ("$p", s.Pop3Initialized ? 1 : 0), ("$seen", JsonSerializer.Serialize(s.Pop3SeenUids)));
+            ("$p", s.Pop3Initialized ? 1 : 0), ("$seen", JsonSerializer.Serialize(s.Pop3SeenUids)),
+            ("$sf", s.SentFolder), ("$sv", (long)s.SentUidValidity), ("$su", (long)s.SentLastUid));
 
     // =====================================================================
     // 이전 파일 저장소 → DB 이전

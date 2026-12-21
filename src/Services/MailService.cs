@@ -15,8 +15,10 @@ namespace MailClient.Services;
 /// <param name="NewItems">받은 편지함에 새로 들어온 메일 (정크 제외, 알림 표시용)</param>
 /// <param name="RuleSavedCount">규칙에 따라 .eml 로 저장한 메일 수</param>
 /// <param name="RuleError">규칙 적용(.eml 저장) 중 오류 (없으면 null)</param>
+/// <param name="SentCount">서버의 보낸 편지함에서 받은 메일 수 (다른 기기에서 보낸 메일)</param>
+/// <param name="SentError">보낸 편지함을 맞추는 중 오류 (없으면 null)</param>
 public sealed record CheckResult(int NewCount, int JunkCount, string? SyncError = null, int RemovedCount = 0, IReadOnlyList<MailItem>? NewItems = null,
-    int RuleSavedCount = 0, string? RuleError = null);
+    int RuleSavedCount = 0, string? RuleError = null, int SentCount = 0, string? SentError = null);
 
 /// <summary>POP3/IMAP 수신, SMTP 발신 (서버 변경 반영은 MailService.ServerSync.cs)</summary>
 public partial class MailService
@@ -144,7 +146,21 @@ public partial class MailService
             else newItems.Add(item);
         }
         if (added > 0) _store.NotifyChanged(account.Id);
-        return new CheckResult(added - junk, junk, syncError, goneFromServer.Count, newItems, ruleSaved, ruleError);
+
+        // 보낸 편지함은 받은 메일을 모두 저장한 뒤에. 실패하거나 취소해도 받은 메일 결과는 그대로 알림
+        int sentCount = 0;
+        string? sentError = null;
+        try
+        {
+            (sentCount, _, sentError) = await SyncSentAsync(account, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { sentError = "취소됨"; }
+        catch (Exception ex)
+        {
+            Log.Error($"sent sync {account.EmailAddress}", ex);
+            sentError = ex.Message;
+        }
+        return new CheckResult(added - junk, junk, syncError, goneFromServer.Count, newItems, ruleSaved, ruleError, sentCount, sentError);
     }
 
     /// <summary>INBOX 의 새 메일을 받고, 최근 메일 중 서버에서 없어진 로컬 메일을 찾습니다.</summary>
