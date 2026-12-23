@@ -192,6 +192,18 @@ public class MainForm : DpiForm
         _list.ItemDrag += List_ItemDrag;
         _list.ColumnClick += List_ColumnClick;
         _list.KeyDown += List_KeyDown;
+        _list.Enter += List_Enter;
+    }
+
+    /// <summary>키보드(Tab 등)로 목록에 들어왔는데 선택한 메일이 없으면 포커스 항목(없으면 화면 맨 위 메일)을 선택</summary>
+    private void List_Enter(object? sender, EventArgs e)
+    {
+        if (MouseButtons != MouseButtons.None || _list.SelectedItems.Count > 0 || _list.Items.Count == 0) return;   // 마우스는 누른 곳을 선택
+        var order = _list.VisualOrder();
+        var item = _list.FocusedItem is { } f && order.Contains(f) ? f : order.FirstOrDefault();
+        if (item == null) return;
+        item.Selected = item.Focused = true;
+        item.EnsureVisible();
     }
 
     /// <summary>메일 목록 바로 위의 검색 줄 (제목 / 보낸 사람 / 받는 사람)</summary>

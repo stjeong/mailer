@@ -10,7 +10,7 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <RootNamespace>MailClient</RootNamespace>
     <AssemblyName>MailClient</AssemblyName>
-    <Version>1.0.36</Version>
+    <Version>1.0.37</Version>
     <!-- 대상 버전(.NET 9) 런타임이 없으면 더 높은 주 버전에서 실행 -->
     <RollForward>Major</RollForward>
     <!-- Application.SetColorMode (다크 테마) 가 .NET 9 에서 평가용으로 표시돼 있음 -->
