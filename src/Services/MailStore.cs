@@ -495,8 +495,10 @@ public sealed class MailStore : IDisposable
     }
 
     /// <param name="queueServerOp">false: 서버에서 일어난 변경을 로컬에 맞추는 경우 (서버에 다시 보내지 않음)</param>
-    public void Move(IEnumerable<MailItem> items, MailFolder target, bool queueServerOp = true) =>
-        UpdateEach(items, """
+    public void Move(IEnumerable<MailItem> items, MailFolder target, bool queueServerOp = true)
+    {
+        var list = items.ToList();
+        UpdateEach(list, """
             UPDATE messages
                SET original_folder = CASE WHEN $t = $deleted THEN folder ELSE NULL END,
                    folder = $t
@@ -505,6 +507,21 @@ public sealed class MailStore : IDisposable
             // 보관함은 로컬 전용: 보관함으로 옮기는 것은 서버에 반영하지 않음
             queueServerOp && target != MailFolder.Archive ? (ServerOpKind.Move, target) : null,
             ("$t", (int)target), ("$deleted", (int)MailFolder.DeletedItems));
+
+        // 서버 반영을 끈 계정에서 Deleted Items 의 메일을 복원: 서버 INBOX 에 없는 메일(다른 기기에서 지움)이면
+        // 다음 메일 확인 때 다시 Deleted Items 로 옮겨지므로, 서버 INBOX 에 있는 것으로 기록된 메일은 로컬 전용으로 바꿈
+        if (!queueServerOp || target == MailFolder.DeletedItems) return;
+        var syncEnabled = ServerSyncEnabled;
+        var detach = list.Where(i => i.Folder == MailFolder.DeletedItems && syncEnabled?.Invoke(i.AccountId) != true).ToList();
+        if (detach.Count == 0) return;
+        lock (_gate)
+            InTransaction(() =>
+            {
+                foreach (var it in detach)
+                    Exec("UPDATE messages SET server_id = '', server_uid_validity = 0 WHERE id = $id AND folder = $t AND server_folder = '' AND server_id LIKE 'imap:%'",
+                        ("$id", it.Id), ("$t", (int)target));
+            });
+    }
 
     // =====================================================================
     // 보관함 (계정과 별개, 로컬 전용)

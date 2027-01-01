@@ -113,6 +113,11 @@ public partial class MailService
 
         await OpenWritableAsync(folder, ct);
         var uid = await LocateAsync(s, folder, op, ct);
+        if (uid == null && op.Kind == ServerOpKind.Move)
+        {
+            await RecoverMoveAsync(s, op, ct);
+            return;
+        }
         if (uid == null)
         {
             Log.Write($"Server sync: message not found on server, skipped ({op.Kind} '{op.MessageId}' in '{folder.FullName}')");
@@ -161,6 +166,64 @@ public partial class MailService
                 break;
             }
         }
+    }
+
+    /// <summary>
+    /// 기록된 서버 위치에 없는 메일을 옮길 때. 예: 다른 기기나 웹에서 지워 로컬 Deleted Items 로 옮겨진 메일을 복원하면
+    /// 서버 INBOX 에서 찾게 되는데 거기에는 없음. 그대로 두면 다음 메일 확인 때 "서버에서 없어진 메일"로 다시 Deleted Items 로 감.
+    /// 대상 폴더 → 휴지통 → 전체 보관함(Gmail) 순으로 Message-ID 로 찾아 대상 폴더로 옮기고,
+    /// 어디에도 없으면 로컬 원본을 대상 폴더에 올립니다 (받은 편지함·보낸 편지함으로 옮길 때만).
+    /// </summary>
+    private async Task RecoverMoveAsync(SyncSession s, ServerOp op, CancellationToken ct)
+    {
+        if (op.Target is MailFolder.Archive or MailFolder.DeletedItems or MailFolder.Drafts)
+        {
+            Log.Write($"Server sync: message not found on server, skipped ({op.Kind} → {op.Target} '{op.MessageId}' in '{op.ServerFolder}')");
+            return;   // 서버에서 이미 없어진 메일을 지우거나 로컬 폴더로 옮김: 할 일 없음
+        }
+        var target = await GetTargetFolderAsync(s, op.Target, ct)
+            ?? throw new InvalidOperationException($"서버에서 '{op.Target.DisplayName()}'에 해당하는 폴더를 찾을 수 없습니다.");
+
+        var places = new List<IMailFolder> { target };
+        if (await GetTargetFolderAsync(s, MailFolder.DeletedItems, ct) is { } trash) places.Add(trash);
+        var all = GetAllMailFolder(s);
+        if (all != null) places.Add(all);
+        foreach (var place in places.DistinctBy(f => f.FullName))
+        {
+            await place.OpenAsync(FolderAccess.ReadWrite, ct);
+            if (await FindByMessageIdAsync(place, op.MessageId, ct) is not { } uid) continue;
+            if (SameFolder(place, target))
+                _store.UpdateServerLocation(op.MessageRef, IsInbox(s, target) ? "" : target.FullName, uid.Id, target.UidValidity);
+            else if (all != null && SameFolder(place, all))
+            {
+                // Gmail 전체 보관함: 옮기면 다른 라벨이 없어질 수 있으므로 복사 (Gmail 에서는 라벨 추가)
+                var copied = await place.CopyToAsync(uid, target, ct);
+                if (!target.IsOpen) await target.StatusAsync(StatusItems.UidValidity, ct);
+                _store.UpdateServerLocation(op.MessageRef, IsInbox(s, target) ? "" : target.FullName, copied?.Id ?? 0, target.UidValidity);
+            }
+            else await MoveAsync(s, place, uid, target, op, ct);
+            Log.Write($"Server sync: message found in '{place.FullName}' → '{target.FullName}' ('{op.MessageId}')");
+            return;
+        }
+
+        if (op.Target is not (MailFolder.Inbox or MailFolder.SentItems) || _store.FindById(op.MessageRef) is not { } item)
+        {
+            Log.Write($"Server sync: message not found on server, skipped ({op.Kind} → {op.Target} '{op.MessageId}')");
+            return;
+        }
+        var appended = await target.AppendAsync(
+            new AppendRequest(_store.LoadMessage(item), item.IsRead ? MessageFlags.Seen : MessageFlags.None, item.Date), ct);
+        if (!target.IsOpen) await target.StatusAsync(StatusItems.UidValidity, ct);
+        _store.UpdateServerLocation(op.MessageRef, IsInbox(s, target) ? "" : target.FullName, appended?.Id ?? 0, target.UidValidity);
+        Log.Write($"Server sync: message not on server, uploaded to '{target.FullName}' ('{op.MessageId}')");
+    }
+
+    /// <summary>Gmail 의 전체 보관함 (SPECIAL-USE \All). 없으면 null</summary>
+    private static IMailFolder? GetAllMailFolder(SyncSession s)
+    {
+        if (!s.Client.Capabilities.Contains(ImapCapability.SpecialUse) && !s.Client.Capabilities.Contains(ImapCapability.XList)) return null;
+        try { return s.Client.GetFolder(SpecialFolder.All); }
+        catch (NotSupportedException) { return null; }
     }
 
     /// <summary>서버에서 메일을 옮기고 새 위치를 기록 (로컬 메일 + 남은 대기 요청). 새 UID 를 모르면 null</summary>
