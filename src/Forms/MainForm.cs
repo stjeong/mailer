@@ -62,6 +62,10 @@ public class MainForm : DpiForm
     private readonly List<System.ComponentModel.Component> _needsSelection = [];
     private readonly List<System.ComponentModel.Component> _needsSingle = [];
     private readonly List<System.ComponentModel.Component> _needsAccount = [];
+    // "복원" 명령: Deleted Items 의 메일을 골랐거나, 이번 실행에서 지운 기록이 있으면 사용 가능
+    private readonly List<System.ComponentModel.Component> _restoreCommands = [];
+    // 이번 실행에서 Deleted Items 로 옮긴 메일 (한 번 지운 묶음마다 하나, 마지막이 가장 최근)
+    private readonly List<List<(string AccountId, string Id)>> _deleteHistory = [];
     private ToolStripMenuItem _moveMenu = null!;
     private ToolStripMenuItem _ctxMove = null!;
     private readonly List<System.ComponentModel.Component> _checkCommands = [];
@@ -427,7 +431,8 @@ public class MainForm : DpiForm
         msg.DropDownItems.AddRange([open, new ToolStripSeparator(), reply, replyAll, forward, new ToolStripSeparator(),
             markRead, markUnread, new ToolStripSeparator(), _moveMenu, delete, restore, new ToolStripSeparator(), junk, notJunk]);
         _needsSingle.AddRange([open, reply, replyAll, forward]);
-        _needsSelection.AddRange([markRead, markUnread, _moveMenu, delete, restore, junk, notJunk]);
+        _needsSelection.AddRange([markRead, markUnread, _moveMenu, delete, junk, notJunk]);
+        _restoreCommands.Add(restore);
 
         // 도구
         var tools = new ToolStripMenuItem("도구(&T)");
@@ -631,7 +636,7 @@ public class MainForm : DpiForm
 
         var gDelete = home.AddGroup("삭제");
         var delete = gDelete.AddLarge(RibbonGlyph.Delete, "삭제", "삭제 (Del, Ctrl+D) - Deleted Items 에서는 영구 삭제", DeleteSelected);
-        var restore = gDelete.AddSmallStack((RibbonGlyph.Restore, "복원", "Deleted Items 의 메일을 원래 폴더로 복원", RestoreSelected));
+        var restore = gDelete.AddSmallStack((RibbonGlyph.Restore, "복원", "Deleted Items 의 메일을 원래 폴더로 복원 - 고른 메일이 없으면 마지막으로 삭제한 메일을 복원", RestoreSelected));
 
         var gMove = home.AddGroup("이동 / 정크");
         var move = gMove.AddLarge(RibbonGlyph.MoveToFolder, "이동", "다른 폴더로 이동", null);
@@ -675,7 +680,8 @@ public class MainForm : DpiForm
 
         _needsAccount.AddRange([newMail, cleanup[0]]);   // 계정 목록은 가져오기를 위해 항상 사용 가능
         _needsSingle.AddRange([reply, more[0], more[1]]);
-        _needsSelection.AddRange([delete, restore[0], move, junkStack[0], junkStack[1], tags[0], tags[1]]);
+        _needsSelection.AddRange([delete, move, junkStack[0], junkStack[1], tags[0], tags[1]]);
+        _restoreCommands.Add(restore[0]);
     }
 
     /// <summary>메뉴 항목과 리본 버튼을 같은 방식으로 켜고 끄기</summary>
@@ -838,6 +844,9 @@ public class MainForm : DpiForm
         foreach (var i in _needsSelection) SetEnabled(i, sel > 0);
         foreach (var i in _needsSingle) SetEnabled(i, sel == 1);
         foreach (var i in _needsAccount) SetEnabled(i, hasAccount);
+        bool canRestore = _deleteHistory.Count > 0 ||
+                          _list.SelectedItems.Cast<ListViewItem>().Any(l => l.Tag is MailItem { Folder: MailFolder.DeletedItems });
+        foreach (var i in _restoreCommands) SetEnabled(i, canRestore);
 
         // 메일 확인 중에는 "지금 메일 확인"을 막아 중복 실행 방지 (F9 단축키도 함께 비활성)
         foreach (var i in _checkCommands) SetEnabled(i, hasAccount && !_checking);
@@ -1767,12 +1776,19 @@ public class MainForm : DpiForm
                     MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
                 return;
             _store.Delete(items);   // Changed 이벤트로 목록이 즉시 다시 그려짐
+            ForgetDeleted(items);
             SetStatus($"{items.Count}개 메시지를 영구 삭제했습니다.");
             SetNewMailIndicator(false);
         }
         else
         {
-            MoveItems(items.Where(i => i.Folder != MailFolder.DeletedItems).ToList(), MailFolder.DeletedItems);
+            var moving = items.Where(i => i.Folder != MailFolder.DeletedItems).ToList();
+            MoveItems(moving, MailFolder.DeletedItems);
+            if (moving.Count > 0)
+            {
+                _deleteHistory.Add(moving.Select(i => (i.AccountId, i.Id)).ToList());
+                UpdateCommandStates();
+            }
         }
 
         if (anchor >= 0) SelectListIndex(Math.Min(anchor, _list.Items.Count - 1), anchorTop);
@@ -1818,8 +1834,41 @@ public class MainForm : DpiForm
     private void RestoreSelected()
     {
         var items = SelectedItems().Where(i => i.Folder == MailFolder.DeletedItems).ToList();
+        // 고른 메일이 없으면(다른 폴더에 있어도) 마지막으로 지운 묶음 중 아직 Deleted Items 에 남은 메일을 복원
+        while (items.Count == 0 && _deleteHistory.Count > 0)
+        {
+            var last = _deleteHistory[^1];
+            _deleteHistory.RemoveAt(_deleteHistory.Count - 1);
+            items = last.Select(k => _store.Find(k.AccountId, k.Id))
+                        .Where(i => i is { Folder: MailFolder.DeletedItems }).Select(i => i!).ToList();
+        }
+        if (items.Count == 0)
+        {
+            SetStatus("복원할 메일이 없습니다.");
+            UpdateCommandStates();
+            return;
+        }
+
+        var restored = new List<MailFolder>();
         foreach (var g in items.GroupBy(i => i.OriginalFolder ?? MailFolder.Inbox))
+        {
             _store.Move(g.ToList(), g.Key);
+            restored.Add(g.Key);
+        }
+        ForgetDeleted(items);
+        SetNewMailIndicator(false);
+        SetStatus($"{items.Count}개 메시지를 '{string.Join("', '", restored.Select(f => f.DisplayName()))}'(으)로 복원했습니다.");
+        UpdateCommandStates();
+    }
+
+    /// <summary>복원했거나 영구 삭제한 메일을 삭제 기록에서 빼고, 빈 묶음은 없앰</summary>
+    private void ForgetDeleted(IEnumerable<MailItem> items)
+    {
+        if (_deleteHistory.Count == 0) return;
+        var gone = items.Select(i => (i.AccountId, i.Id)).ToHashSet();
+        foreach (var batch in _deleteHistory) batch.RemoveAll(gone.Contains);
+        _deleteHistory.RemoveAll(b => b.Count == 0);
+        UpdateCommandStates();
     }
 
     private void EmptyFolder(MailFolder folder)
@@ -1832,6 +1881,7 @@ public class MainForm : DpiForm
                 "폴더 비우기", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
             return;
         _store.Delete(items);
+        ForgetDeleted(items);
     }
 
     private void MarkAsJunk()
